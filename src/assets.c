@@ -43,7 +43,7 @@ Texture2D g_texIcon[ICON_COUNT];
 Font g_fontHud, g_fontBig, g_fontTitle, g_fontHeading;
 Sound g_sfx[SFX_COUNT];
 Music g_musicAmbient, g_musicOrgan;
-Shader g_worldShader, g_spriteShader, g_propShader, g_postShader;
+Shader g_worldShader, g_spriteShader, g_propShader, g_postShader, g_shadowShader;
 RenderTexture2D g_target;
 Mesh g_quadMesh;
 Material g_quadMat;
@@ -441,6 +441,7 @@ void Assets_Load(void)
     g_propShader = LoadShader("shaders/prop.vs", "shaders/prop.fs");
     g_spriteShader = LoadShader("shaders/sprite.vs", "shaders/sprite.fs");
     g_postShader = LoadShader("shaders/post.vs", "shaders/post.fs");
+    g_shadowShader = LoadShader("shaders/shadow.vs", "shaders/shadow.fs");
 
     g_sprLocFogColor = GetShaderLocation(g_spriteShader, "fogColor");
     g_sprLocFogStart = GetShaderLocation(g_spriteShader, "fogStart");
@@ -490,7 +491,7 @@ void Assets_Unload(void)
     UnloadFont(g_fontHud);   /* 四个 Font 句柄共享同一图集，只卸载一次 */
     for (int i = 0; i < SFX_COUNT; i++) UnloadSound(g_sfx[i]);
     UnloadMusicStream(g_musicAmbient); UnloadMusicStream(g_musicOrgan);
-    UnloadShader(g_worldShader); UnloadShader(g_spriteShader); UnloadShader(g_propShader); UnloadShader(g_postShader);
+    UnloadShader(g_worldShader); UnloadShader(g_spriteShader); UnloadShader(g_propShader); UnloadShader(g_postShader); UnloadShader(g_shadowShader);
     /* 贴图上面已经逐个释放，这里只释放共享 billboard 网格；
      * 不调用 UnloadMaterial(g_quadMat)，因为它会尝试把 diffuse 贴图再卸一次。 */
     UnloadMesh(g_quadMesh);

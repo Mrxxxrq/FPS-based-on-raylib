@@ -54,7 +54,7 @@
   "game.subtitle": "OBSIDIAN  KEEP",
   "game.tagline": "第一人称复古射击  ·  夜探黑曜圣所",
   "game.keyhint.title": "W / S 或 方向键 选择      Enter 确认      也可用鼠标点击",
-  "game.version": "v1.1  ·  raylib 6.2  ·  素材 CC0 / OFL / BSD-3",
+  "game.version": "v2.0  ·  raylib 6.5  ·  引擎 / 内容包分离",
   "game.help_title": "操作说明",
   "game.pause_title": "暂停",
   "game.keyhint.pause": "W / S 或 方向键 选择      Enter 确认      Esc 继续游戏",

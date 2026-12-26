@@ -86,7 +86,13 @@ void Level_ReloadLayoutAndSpawn(void)
 
     for (int i = 0; i < World_PickupDefCount(); i++) {
         const PickupDef *pd = World_PickupDefAt(i);
-        if (pd) Pickup_Spawn(pd->kind, pd->pos);
+        if (!pd) continue;
+        /* 数据里的 y 是“放在台面上的高度”；若该处地面更高（例如大厅新加的矮台），自动抬到地面上。 */
+        Vector3 pos = pd->pos;
+        bool found = false;
+        float gy = World_GroundY(pos.x, pos.z, pos.y + 0.7f, &found);
+        if (found && gy > pos.y) pos.y = gy;
+        Pickup_Spawn(pd->kind, pos);
     }
     for (int i = 0; i < World_EnemySpawnCount(); i++) {
         const EnemySpawnDef *ed = World_EnemySpawnAt(i);

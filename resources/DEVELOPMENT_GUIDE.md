@@ -1,5 +1,13 @@
 # 黑曜堡 · OBSIDIAN KEEP —— 开发与交接文档
 
+> ⚠️ **历史文档（v1：字符地图 + 烘焙光照时代）**
+> 2026-12 的 v2.0 重构已把地图改为数据驱动 3D 关卡（`resources/levels/obsidian_keep.json`），
+> 并加入动态门、真实高度 / 楼梯 / 高台、实时光照与法线贴图；武器 / 敌人 / 拾取物 / 道具原型 /
+> 掉落 / 规则 / 文案迁入内容包。本文中涉及 `castle.map`、`g_map`、`World_LoadMap`、
+> `World_OpenArea`、`World_BlockedAt`、烘焙顶点色光照、`g_weaponDefs[3]` 静态表、`s_defs[3]`、
+> `level.c` 硬编码布置等描述**均已过时**。当前架构请看 **`resources/DEVELOPMENT_GUIDE_v2.md`**
+> 与 **`resources/CONTENT_GUIDE.md`**；以下内容仅作为 v1 的历史交接记录保留。
+
 > 适用范围：只覆盖 **`src/`（全部游戏代码）与 `resources/`（全部运行时素材与文档）**。
 > raylib 模板/构建相关文件（`Makefile`、`FPS.make`、`raylib.make`、`build-*.bat`、`build/`、`obj/`、`bin/`、`src/resource_dir.h`、`src/application.rc` 等）保持模板原样、只读，不在本文档讨论范围内。
 >

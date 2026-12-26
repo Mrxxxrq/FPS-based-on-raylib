@@ -4,6 +4,44 @@
 
 ---
 
+## v2.0 重构（2026-12，当前最新）：数据驱动 3D 关卡 + 引擎 / 内容包分离
+
+> 下文的“当前最新”“本轮”等表述均为 v1 时期记录；v2 的当前架构请看 `DEVELOPMENT_GUIDE_v2.md` 与 `CONTENT_GUIDE.md`。
+
+### 1. 地图：字符网格 → 结构化 3D 关卡
+
+- 新增 `resources/levels/obsidian_keep.json`（v2 关卡，单位米）：`brushes[]` 盒体 / 参数化楼梯、`doors[]`、`lights[]`、`props[]`、`pickups[]`、`enemies[]`、`zones[]`、`landmarks[]`、`atmosphere{}`、`spawn{}`。
+- `tools/import_castle_v1.py` 从旧 `castle.map` + 旧 `level.c` 做了一次迁移（旧输入快照在 `tools/legacy/`），并顺手升级了空间设计：分房间层高（大厅 7.4 m、礼拜堂 6.2 m、军械库 / 前厅 4.6 m、走廊 4.0 m）、大厅木梁、礼拜堂 / 军械库横梁、大厅 0.22 m 红毯石台、12 级石阶从铁闸下升到 **+2.8 m 圣所高台**（平台之上净高 6.4 m）。之后 JSON 成为唯一数据源，生成器只作迁移溯源。
+- `src/world.c` 重写：不再有 `g_map / g_doorOpen / g_doorFloor / World_LoadMap / World_OpenArea / World_BlockedAt / World_LightAt / World_Cell*`。改为 `Brush/Door/LevelMaterial` 运行时模型；真实 Y 轴地面查询 `World_GroundY`（地板顶面 + 楼梯连续坡面）、身体区间碰撞 `World_BlockedAt3D`、分轴台阶移动 `World_TryStepMove`（≤0.36 m）/ 空中移动 `World_AirMove` / 敌人贴地 `World_MoveActor`；`World_RaycastFull`（盒体 / 楼梯坡面 / 关闭的门 / 道具，真实法线）。
+- 动态门：木门两叶（同一 `leafMesh`）绕门轴 `RotateY(±θ)` 打开，铁闸 `slabMesh` 上升 4 m；`World_OpenDoor / World_UpdateDoors / World_DoorIsOpen / World_DoorIsClosed / World_FindDoor`。关闭时通过 `doors[].navCells[]` 阻断寻路格；门楣盒体与门洞地面盒体在 JSON 中补齐。
+- 寻路：`World_RebuildNav` 改为从几何反推 40×36 格（`GroundY → BlockedAt3D → navCells`）；BFS 与敌人 AI 接口不变。
+- `level.c` 改为只做实例化与通用掉落表解释（`Level_DropLootTable`）；`Player_ResetForLevel` 使用 JSON `spawn` + `rules.startLoadout`；玩家可在真实楼梯 / 矮台上行走，`enemies` 自动贴合高台高度（BOSS 2.80 m）；`Pickup_Spawn` 世界坐标、`Pickup_UpdateAll` 增加高度差 ≤1.6 m、`Pickup_SpawnWorld` 保留高台高度。
+
+### 2. 渲染：烘焙顶点色 → 法线贴图 + 实时动态光照
+
+- `world.vs/fs`、`prop.vs/fs` 重写：顶点 / 片元世界空间法线、切线；运行时法线贴图（`assets.c MakeNormalMap` 由 21 张 1K 漫反射亮度场生成，环绕边界避免平铺接缝）；动态点光数组（最多 64 盏，当前 48 盏；窗口化平方衰减、Lambert + Blinn-Phong 高光与粗糙度 / 金属度）；冷色方向主光 + 半球环境光；自发光彩窗；`1-exp(-c*exposure)` 色调映射；线性深度雾。
+- 静态世界网格由 `BuilderBox / BuilderStairs` 生成带 `normals + tangents` 的 `Mesh`（共 22 个材质批次、约 4700 顶点）；门叶 / 闸板独立网格。`World_SetupShader` 按 `shader.id` 缓存 uniform 位置；`World_DrawGroundShadows` 新增径向渐变 alpha 接地阴影（`shadow.vs/fs`）；火盆新增石碗造型道具、火焰加大。
+- `render.c`：删除旧 world / prop uniform 全局句柄；每帧对两个 shader 调 `World_SetupShader`；3D 阶段顺序：天空 → 静态世界 → 门 → 接地阴影 → 道具 → 旗帜 / 火焰 / 敌人 / 拾取物 / 贴花；`DrawSky` 临时 `fogDensity=0`。`TitleCamera` 与 `autoshot` 的 `ShotPlace` 自动按脚下地面取 y。
+
+### 3. 引擎 / 内容包分离（用户要求：设定不要深度嵌入运行时）
+
+- 新增 `resources/game.json` 内容清单 + `resources/defs/{weapons,enemies,pickups,props,loot,rules}.json` + `resources/locale/zh-CN.json`；新增 `src/content.c`（加载器、id 解析、`Loc_Get/Loc_Fmt`、`Content_ObjectiveText`）与 `src/json.c/.h`（零依赖只读 JSON DOM 解析器）；`FPS.make` 新增 `content.o / json.o`。
+- 删除 `player.c` 的 `g_weaponDefs[3]` 静态表；`Player` 的 `owned/mag/reserve/weaponHistory`、`DevMode.unlockedWeapons` 扩成 `MAX_WEAPONS(8)`，数字键 1–8、滚轮、HUD 图标 / 名称 / 视图模型锚点 / 枪口 / 后坐位移 / 准星参数 / 音效 / 伤害等全部由 `weapons.json` 驱动（`viewProfile` 选择内置的 pistol/shotgun/smg 动作档案）。
+- `enemy.c` 删除 `s_defs[3]` 与 `ENEMY_*` 固定下标特判；`g_enemyDefs[8]` 来自 `enemies.json`（属性、8×7 图集、音效、`boss / painSound / stagger / tint / muzzleColor / lootTable / deathMessageKey`）。`Enemy_GetTexture` 返回原型贴图；`Pickup_DropLoot` 走通用掉落表。
+- 拾取物：删除 `PickupKind` 固定枚举与 `switch`；`PickupTypeDef`（`health / armor / ammo / weapon / sigil` 五种效果）由 `pickups.json` 定义并加载自己的贴图；`Player_CanPickup / Player_Pickup / Pickup_DrawAll` 通用化；拾取提示用 locale。
+- 道具：删除 `LoadProps` 里按 crate/barrel/bench 分支；`PropTypeDef`（`props.json`）+ 关卡实例 `type`；`Prop.loot` → `lootTable`；`Level_OnPropDestroyed` 的硬编码概率表改为 `Level_DropLootTable` 解释 `loot.json`（权重、必掉、`ifOwnedWeapon` 条件、offset）。新增 `brazier_bowl` 原型与大厅矮台。
+- 规则 / 目标：`rules.json` 的 `relicRequired / gateRequiresRelics / startLoadout / startWeapon / objectives[] / allRelicsMessageKey`；`Game_ObjectiveText` 改为 `Content_ObjectiveText()`；铁闸提示 / 锁定消息 / 集齐播报 / 死亡消息均走 locale 与 `g_rules`。
+- 文案／UI：`game.c / dev.c / render.c / player.c` 的界面与提示字符串全部迁入 `locale/zh-CN.json`（`Loc_Get` / `Loc_Fmt`）；剩余中文仅为 content/world 的兜底默认值。`tools/update_glyphs.py` 从 C 字面量与 JSON 文案值收集用字刷新 `fonts/ui_glyphs.txt`（约 380 个字形，无缺字警告——注意不要扫描注释 / `comment` 字段，否则会膨胀到 1053 超过 1024 上限）。
+- 文档：新增 `resources/CONTENT_GUIDE.md`、`resources/DEVELOPMENT_GUIDE_v2.md`；重写 `README.md`；旧 `DEVELOPMENT_GUIDE.md` 顶部标注为 v1 历史文档；`DEVELOPMENT_GUIDE_v2.md` §7 记录本次踩坑清单。
+
+### 4. 验证
+
+- `mingw32-make config=release_x64 FPS` 通过。
+- `tools/run_autoshot.ps1`：15 张截图刷新，交互断言（front_door / armory_door / chapel_door / gate）、`HEIGHT TEST`（坡面中段 2.04 m、平台 2.80 m、BOSS 在台上）全部通过；日志无 `WARNING / ERROR`。
+- `docs/screenshots/` 保存当前 README 展示图（大厅 / 石阶 / 礼拜堂 / 圣所）。
+
+---
+
 ## 代码注释与交接文档（当前最新）
 
 - `src/` 下全部游戏源码（`game.h`、`main.c`、`game.c`、`player.c`、`enemy.c`、`world.c`、`level.c`、`fx.c`、`render.c`、`assets.c`、`dev.c`、`hud.c`、`autoshot.c` 及 3 个 QA 占位桩）补齐中文注释：每个文件顶部有模块总览 / 数据流 / 调用关系；每个函数前有职责、参数、输出与调用方说明；关键结构体字段与非显然逻辑均有行内说明。只加注释，不改任何行为（release 构建、34 项逻辑回归与 5 条交互回归均通过）。

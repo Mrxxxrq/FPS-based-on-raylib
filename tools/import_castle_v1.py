@@ -274,6 +274,11 @@ add_box("floor", (SHRINE[0], 0.0, SHRINE[1]), (SHRINE[2], PLATEAU, SHRINE[3]), "
 add_box("ceiling", (SHRINE[0], SHRINE_CEIL, SHRINE[1]), (SHRINE[2], SHRINE_CEIL + FLOOR_T, SHRINE[3]),
         "ceil_stone", "shrine_ceiling")
 
+# --- great hall: a low two-material dais (stone step + raised carpet) gives the
+#     flat old hall a real 3D centrepiece; 0.22 m < step height so everyone can walk on it
+add_box("floor", (38.5, 0.0, 34.1), (49.5, 0.22, 45.1), "floor_flag", "hall_dais")
+add_box("floor", (39.5, 0.22, 35.1), (48.5, 0.235, 44.1), "floor_carpet", "hall_dais")
+
 # --- parametric staircase: x 41.8..46.2, z 17.6..24.2, rises northwards 0 → 2.8 m
 brushes.append({
     "role": "floor", "type": "stairs", "min": r3((19 * CELL, 0.0, Z_STAIR_TOP)),
@@ -420,6 +425,10 @@ for m in re.finditer(r"AddBrazier\(([^)]*)\);", geom):
     props.append({
         "type": "brazier_base", "pos": r3((x, base_y - 0.05, z)),
         "size": r3((0.84 * scale, 0.96 * scale, 0.84 * scale)),
+    })
+    props.append({
+        "type": "brazier_bowl", "pos": r3((x, base_y - 0.05 + 0.78 * scale, z)),
+        "size": r3((1.08 * scale, 0.34 * scale, 1.08 * scale)),
     })
 
 # --- extra fill lights (stained-glass moonlight, portal glow) ---------------

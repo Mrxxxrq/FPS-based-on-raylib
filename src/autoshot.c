@@ -161,7 +161,7 @@ void AutoShot_Run(void)
     /* 08 - the real 3D stair flight behind the opened gate */
     World_OpenDoor(World_FindDoor("gate"));
     for (int i = 0; i < 150; i++) World_UpdateDoors(1.0f / 60.0f);   /* let the portcullis rise */
-    ShotPlace(19.5f, 12.8f, 0.0f, 0.0f);
+    ShotPlace(19.5f, 11.35f, 0.0f, 3.0f);
     g_player.weapon = 0;
     g_player.mag[0] = 8;
     ShotSim(44);
@@ -227,6 +227,7 @@ void AutoShot_Run(void)
     bool movedThrough = World_MoveActor(&walker, 0.0f, -3.0f, PLAYER_RADIUS);
     TraceLog(LOG_INFO, "INTERACT TEST: after E doorOpened=%d walkable=%d movedThrough=%d prompt=\"%s\"",
              (int)doorOpened, (int)doorWalkable, (int)movedThrough, Player_CurrentInteractPrompt());
+    for (int i = 0; i < 32; i++) World_UpdateDoors(1.0f / 60.0f);   /* let the double doors swing visibly open */
     ShotRender(3, "shot_15_door_open.png");
 
     /* Same probe on the other interactive cells of the keep. */

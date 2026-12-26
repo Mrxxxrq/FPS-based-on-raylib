@@ -777,6 +777,7 @@ extern Shader g_worldShader;                 /* 世界静态网格 / 门：法�
 extern Shader g_spriteShader;                /* billboard 精灵：雾 + uvRect + alphaCut */
 extern Shader g_propShader;                  /* 道具：三向投影 UV + 动态点光 + 法线贴图 + 雾 */
 extern Shader g_postShader;                  /* 后处理：低分辨率放大 + 暗角 / 受伤 / 低血 / 枪口闪 */
+extern Shader g_shadowShader;                /* 接地软阴影（角色 / 道具脚下的径向渐变 alpha） */
 extern RenderTexture2D g_target;             /* 640×400 低分辨率渲染目标 */
 extern Camera3D g_renderCam;                 /* 当前帧的渲染相机（render.c 设置，各 Draw 函数共享） */
 extern Mesh g_quadMesh;                      /* 单位 billboard 四边形（底边中心为原点） */
@@ -878,6 +879,7 @@ void World_DrawProps(void);
 /* ---- 渲染 ---- */
 void World_DrawBatches(void);             /* 静态世界（按材质分批的 Mesh） */
 void World_DrawDoors(void);               /* 动态门（旋转木门 / 上升铁闸） */
+void World_DrawGroundShadows(void);       /* 道具与敌人脚下的接触阴影（在道具/角色之前绘制） */
 void World_SetupShader(Shader sh, const Camera3D *cam, float time);
 void World_SetShaderFogDensity(Shader sh, float density);
 

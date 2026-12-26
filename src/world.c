@@ -1459,6 +1459,69 @@ void World_DrawProps(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Ground contact shadows (soft radial blobs; alpha blended, no depth write)  */
+/* ------------------------------------------------------------------------- */
+void World_DrawGroundShadows(void)
+{
+    static Mesh quad;
+    static Material mat;
+    static bool init = false;
+    static int strengthLoc = -1;
+    if (!init) {
+        init = true;
+        const float v[4][3] = { { -1, 0, -1 }, { 1, 0, -1 }, { 1, 0, 1 }, { -1, 0, 1 } };
+        const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+        static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+        memset(&quad, 0, sizeof(quad));
+        quad.vertexCount = 6;
+        quad.triangleCount = 2;
+        quad.vertices = (float *)MemAlloc(sizeof(float) * 3 * 6);
+        quad.texcoords = (float *)MemAlloc(sizeof(float) * 2 * 6);
+        for (int k = 0; k < 6; k++) {
+            int j = idx[k];
+            quad.vertices[k * 3 + 0] = v[j][0]; quad.vertices[k * 3 + 1] = v[j][1]; quad.vertices[k * 3 + 2] = v[j][2];
+            quad.texcoords[k * 2 + 0] = uv[j][0]; quad.texcoords[k * 2 + 1] = uv[j][1];
+        }
+        UploadMesh(&quad, false);
+        mat = LoadMaterialDefault();
+        mat.shader = g_shadowShader;
+        strengthLoc = GetShaderLocation(g_shadowShader, "strength");
+    }
+    if (strengthLoc < 0) return;
+    BeginBlendMode(BLEND_ALPHA);
+    rlDisableDepthMask();
+    for (int i = 0; i < g_propCount; i++) {
+        const Prop *p = &g_props[i];
+        if (p->hp == 0.0f) continue;
+        bool atGround = p->solid || p->round;   /* brazier bases are non-solid but grounded; bowls are elevated */
+        if (!atGround) continue;
+        bool found = false;
+        float gy = World_GroundY(p->pos.x, p->pos.z, p->pos.y + 0.06f, &found);
+        if (!found || fabsf(gy - p->pos.y) > 0.08f) continue;
+        float rx = fmaxf(p->size.x * 0.68f + 0.10f, 0.30f);
+        float rz = fmaxf(p->size.z * 0.68f + 0.10f, 0.30f);
+        float strength = p->solid ? 0.42f : 0.28f;
+        SetShaderValue(g_shadowShader, strengthLoc, &strength, SHADER_UNIFORM_FLOAT);
+        Matrix m = MatrixMultiply(MatrixScale(rx, 1.0f, rz), MatrixTranslate(p->pos.x, gy + 0.014f, p->pos.z));
+        DrawMesh(quad, mat, m);
+    }
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        const Enemy *e = &g_enemies[i];
+        if (!e->active || e->state == EST_DEAD) continue;
+        bool found = false;
+        float gy = World_GroundY(e->pos.x, e->pos.z, e->pos.y + 0.08f, &found);
+        if (!found || fabsf(gy - e->pos.y) > 0.35f) continue;
+        float r = 0.50f * e->scale;
+        float strength = 0.36f;
+        SetShaderValue(g_shadowShader, strengthLoc, &strength, SHADER_UNIFORM_FLOAT);
+        Matrix m = MatrixMultiply(MatrixScale(r, 1.0f, r), MatrixTranslate(e->pos.x, gy + 0.016f, e->pos.z));
+        DrawMesh(quad, mat, m);
+    }
+    rlEnableDepthMask();
+    EndBlendMode();
+}
+
+/* ------------------------------------------------------------------------- */
 /* Data accessors                                                            */
 /* ------------------------------------------------------------------------- */
 const Atmosphere *World_Atmosphere(void) { return &s_atmo; }

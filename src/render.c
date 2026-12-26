@@ -228,9 +228,9 @@ static void DrawLevelSprites(void)
         float fw, fh, fy;
         float lightY = tc->pos.y + (tc->brazier ? 1.15f : 0.95f) * sc;
         if (tc->brazier) {
-            fw = 0.70f * sc * flick;
-            fh = 1.04f * sc * flick;
-            fy = lightY - fh * 0.58f;
+            fw = 1.02f * sc * flick;
+            fh = 1.48f * sc * flick;
+            fy = lightY - fh * 0.55f;
         } else {
             fw = 0.36f * sc * flick;
             fh = 0.54f * sc * flick;
@@ -239,7 +239,7 @@ static void DrawLevelSprites(void)
         Vector3 fp = { tc->pos.x, fy, tc->pos.z };
         DrawBillboardCut(g_texFlame, fuv, fp, fw, fh, (Color){ 255, 250, 240, 255 }, 0.22f);
         BeginBlendMode(BLEND_ADDITIVE);
-        Color gt = { 34, 18, 6, 255 };
+        Color gt = tc->brazier ? (Color){ 46, 25, 9, 255 } : (Color){ 34, 18, 6, 255 };
         DrawBillboardCut(g_texFlame, fuv, fp, fw * 1.12f, fh * 1.06f, gt, 0.22f);
         EndBlendMode();
     }
@@ -625,6 +625,7 @@ void Render_Frame(void)
     DrawSky(s_cam.position);
     World_DrawBatches();
     World_DrawDoors();
+    World_DrawGroundShadows();
     World_DrawProps();
     DrawLevelSprites();
     DrawEnemies();

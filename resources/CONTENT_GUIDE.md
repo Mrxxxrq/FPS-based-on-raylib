@@ -1,0 +1,191 @@
+# 内容包与引擎边界（v2）
+
+> 原则：**引擎（`src/`）只实现机制，内容（`resources/`）定义“这款游戏是什么”。**
+> 关卡布局、敌人 / 武器数值、道具与掉落、拾取物、规则、文案、贴图与配色、光照参数
+> 都可能在后继版本改变——它们应只改资源，不改、不重编译引擎。
+> 引擎侧的固定数组上限（`game.h` 的 `MAX_WEAPONS` 等）只是性能 / 存储边界，不代表内容数量。
+
+## 1. 入口与加载顺序
+
+`src/content.c` 在 `Assets_Load()` 最开头读取 `resources/game.json`：
+
+```json
+{
+  "format": "obsidian-content-pack", "version": 2,
+  "level": "levels/obsidian_keep.json",
+  "weapons": "defs/weapons.json",
+  "enemies": "defs/enemies.json",
+  "pickups": "defs/pickups.json",
+  "props": "defs/props.json",
+  "loot": "defs/loot.json",
+  "rules": "defs/rules.json",
+  "locale": "locale/zh-CN.json"
+}
+```
+
+`Content_Load()` 依次加载：locale → weapons → pickups（按 id 引用 weapon）→ loot（引用 pickup / weapon id）
+→ enemies（引用 loot id、音效 key、图集路径）→ props（引用 loot id 与关卡材质名）→ rules（引用 weapon id、door id）。
+随后 `Level_ReloadLayoutAndSpawn()` 调 `World_LoadLevel(Content_LevelPath())`，读取关卡并按原型实例化。
+每次重开一局只重读关卡与实例化，不重读原型、不重载贴图。
+
+加载后在日志中可见一行汇总：
+
+```
+Content pack loaded: locale=… weapons=… enemies=… pickups=… propTypes=… lootTables=… objectives=…
+Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pickups, 14 enemies
+```
+
+## 2. 引擎认识什么 vs 内容决定什么
+
+| 领域 | 引擎（src）只提供 | 内容（resources）决定 |
+|---|---|---|
+| 世界几何 | 盒体 / 参数化楼梯的渲染与碰撞、射线、楼梯连续坡面、门动画、寻路网格反推 | `levels/*.json → brushes/doors`（尺寸、位置、材质、层高） |
+| 材质与光照 | 材质槽、动态点光 / 冷色主光 / 环境光、法线贴图生成、曝光色调映射、接地阴影 | `materials{}`、`lights[]`、`atmosphere{}` |
+| 武器 | 持枪状态机、开火 / 散布 / 换弹 / 切枪机制、准星绘制、视图模型动画档案 | `defs/weapons.json` 的属性、贴图、锚点、音效 key、准星与反馈参数 |
+| 敌人 | AI 状态机、BFS 寻路、视线与射击、受击 / 死亡流程、8×7 精灵图集选帧 | `defs/enemies.json` 的原型数值、图集、表现开关、掉落表 |
+| 拾取物 | 5 种通用效果解释器（health / armor / ammo / weapon / sigil）、拾取判定、浮动绘制 | `defs/pickups.json` 的效果参数、贴图、大小、提示模板、颜色、音效 |
+| 道具 | 盒体 / 圆柱网格、三向投影材质、受击 / 破坏 / 碎片流程、通用掉落表解释器 | `defs/props.json` 原型 + `levels/*.json → props[]` 实例 + `defs/loot.json` |
+| 规则与目标 | 条件匹配器（doorOpen / doorClosed / relicsAtLeast / dev 开关） | `defs/rules.json`（开局、遗物与铁闸需求、目标提示顺序） |
+| 界面 | 9-slice 绘制、HUD / 菜单布局、字体与配色方案 | `locale/zh-CN.json` 全部文案模板；`ui/` 贴图资源；`fonts/ui_glyphs.txt` |
+
+反例（引擎里**不应**再出现的东西）：`"霰弹枪"` 这样的具体武器名与数值表、`ENEMY_INQUISITOR` 这种固定下标特判、
+`LOOT_CRATE` 掉落分支、`"拾取 绷带 +15"` 这样的写死提示、`castle.map` 的字符含义、固定坐标的关卡布置。
+
+## 3. 关卡格式（levels/*.json，单位米）
+
+坐标：`+X` 东、`+Y` 上、`+Z` 南。`cell: 2.2` 与 `grid: [40,36]` 只用于敌人寻路格子（由几何反推），
+不参与玩家碰撞；你可以把几何画在网格之外，只要保持一个 40×36 的可行走区域即可（超出地图边界的寻路格视为阻挡）。
+
+```jsonc
+{
+  "format": "obsidian-keep-level", "version": 2,
+  "atmosphere": {
+    "ambientSky": [0.19,0.21,0.30], "ambientGround": [0.09,0.08,0.10],
+    "keyDir": [-0.30,0.85,0.42], "keyColor": [0.22,0.25,0.34],
+    "fogColor": [0.034,0.041,0.082], "fogStart": 10, "fogEnd": 58, "fogDensity": 0.86, "exposure": 2.3
+  },
+  "materials": {
+    "wall_stone": { "texture": "wall_stone", "uvMeters": 2.2, "roughness": 0.86, "metalness": 0,
+                    "normalStrength": 0.85, "emissive": 0, "tint": [1,1,1] }
+  },
+  "brushes": [
+    { "role": "floor", "type": "box", "min": [28.6, -0.35, 26.4], "max": [59.4, 0, 52.8],
+      "material": "floor_flag", "collide": true },
+    { "role": "floor", "type": "stairs", "min": [41.8, 0, 17.6], "max": [46.2, 2.8, 24.2],
+      "material": "floor_step", "steps": 12, "highSide": "north" },
+    { "role": "trim", "type": "box", "min": [...], "max": [...], "material": "beam_wood", "collide": false }
+  ],
+  "doors": [
+    { "id": "front_door", "kind": "wood", "min": [41.8,0,55.0], "max": [46.2,4.2,55.26],
+      "material": "door_wood", "swing": 1, "openSeconds": 0.9, "navCells": [[19,24],[20,24]] },
+    { "id": "gate", "kind": "gate", "min": [41.8,0,26.4], "max": [46.2,4.4,26.68],
+      "material": "door_gate", "rise": 4.0, "openSeconds": 1.8, "navCells": [[19,11],[20,11]] }
+  ],
+  "lights": [
+    { "style": "sconce", "pos": [38.5,1.95,63.954], "color": [1,0.714,0.478], "radius": 8.2,
+      "intensity": 1.05, "scale": 1.0, "flicker": 0.14 },
+    { "style": "fill", "pos": [44,4.7,3.74], "color": [0.518,0.647,1], "radius": 9.6,
+      "intensity": 1.35, "flicker": 0 }
+  ],
+  "props": [ { "type": "crate", "pos": [36.3,0,71.5], "size": [1.05,1.05,1.05] } ],
+  "pickups": [ { "kind": "sigil", "pos": [36.3,0.9,49.5] } ],
+  "enemies": [ { "type": "guard", "pos": [40.7,0,47.3], "yawDeg": 200 } ],
+  "zones": [ { "name": "古堡大厅", "min": [24.2,26.4], "max": [66.0,52.8] } ],
+  "landmarks": [
+    { "kind": "banner", "pos": [36.3,2.45,26.26], "size": [0.74,1.48] },
+    { "kind": "portal", "pos": [44,2.83,2.464], "size": [1.72,2.30],
+      "trigger": [44,2.8,4.29], "triggerRadius": 1.05 }
+  ],
+  "spawn": { "pos": [42.9,0,70.84], "yawDeg": 0 }
+}
+```
+
+- `role=floor`：可行走面（顶面参与 `World_GroundY`），也可被射线命中；`solid`：墙 / 柱等实体盒；`ceiling`：天花板；`trim`：纯装饰（不参与碰撞，`collide:false`）。
+- `type=stairs`：`min.y` 为低端高度、`max.y` 为高端高度；`highSide` 指定高端在哪一侧。视觉按 `steps` 生成台阶盒体；碰撞 / 地面 / 射线对连续坡面求交——所以玩家 / 敌人上下楼是平滑的。
+- 门：`kind: wood` 生成两扇绕外门轴旋转的门板（`swing: 1/-1` 控制开向，门宽沿 X 或 Z 较长的轴自动判断）；`gate` 按 `rise` 上升。关闭的门参与碰撞 / 射线；`World_OpenDoor` 一开始就更新寻路（`navCells` 列出关闭时阻断的寻路格）。
+- 光源：`sconce` / `brazier` 额外生成精灵火焰（`g_torches`），光源中心 = `pos.y + 0.95*scale`（sconce）或 `+1.15*scale`（brazier）；`fill` 只有光没有精灵。
+- 材质 `texture` 填写 `assets.c worldPaths[]` 的贴图短名（`wall_stone`、`floor_flag`、…，见 `WorldTexId` 枚举顺序）；`uvFit:true` 时每个面把贴图 0..1 贴满（彩窗 / 门）；法线贴图由对应漫反射贴图的亮度场在启动时自动生成。
+- `props[]` 的 `type` 引用 `defs/props.json`；`pickups[].kind` 引用 `defs/pickups.json`；`enemies[].type` 引用 `defs/enemies.json`。三者都按 **id 字符串**，顺序无关。
+
+## 4. 原型定义文件（defs/*.json）
+
+### weapons.json（数组顺序 = 槽位；上限 `MAX_WEAPONS=8`）
+
+必填：`id, nameCN, nameEN, magSize, maxReserve, pellets, damage, spreadDeg, fireDelay, reloadTime, autoFire, range, recoilPitch, recoilYaw, headMult, sound`（音效 key：`pistol/shotgun/smg/…`）。
+表现：`viewProfile`（`pistol | shotgun | smg`，选择引擎内置的换弹 / 上膛 / 泵动动画与准星习惯）、`sprites{idle,fire,fireB?,ui}`、`anchor`、`muzzleIdle`、`muzzleFire`、`muzzleFireB?`、`flashSize`、`muzzleTime/muzzlePower`、`shake`、`viewKick/fovKick`、`noiseRadius`、`fireVolume/impactVolume`、`comboTime`、`kick{x,y,roll,equipRoll,reloadDrop}`、`gunOffset`、`reticle{gap,spread,arm,color?}`。
+
+### enemies.json（数组顺序 = 原型下标；上限 `MAX_ENEMY_TYPES=8`）
+
+`id, nameCN, hp, speed, scale, attackRange, sightRange, damage, cooldown, aimTime, shotInterval, burst, spreadDeg, alertVol, score, sheet`；
+`sounds{alert,alertPitch?,shotPitch?,deathPitch?,pain}`；`stagger{normal,head}`；`boss`（BOSS 特性）、`tint`、`muzzleColor`、`deathMessageKey/deathMessageColor`、`lootTable`。
+精灵图集必须是 **8 方向列 × 7 状态行** 的布局（`Enemy_GetFrame` 的选帧规则是引擎机制；不同敌人可用不同图集）。
+
+### pickups.json（数组顺序 = 原型下标；上限 `MAX_PICKUP_TYPES=24`）
+
+`id, name, effect, amount, weapon?, reserveMin?, texture, size, radius, bobAmp, bobSpeed, pulse, tint, message, sound, volume, color`。
+`effect`: `health`（+amount 生命）/ `armor`（+amount 护甲）/ `ammo`（给 `weapon` id 对应武器 +amount 备弹）/
+`weapon`（获得 `weapon` id 对应武器：满弹匣、备弹至少 reserveMin、自动切枪）/ `sigil`（遗物计数 +1）。
+`message` 是 locale key，模板里可用 `{name}{n}{key}{got}{need}`。
+
+### props.json（按 id 索引；上限 `MAX_PROP_TYPES=32`）
+
+`shape: box|cylinder`、`material`（关卡材质名）、`size`、`tint`、`solid`、`hp`（>0 可破坏）、`damageClass: stone|wood|metal`、`lootTable`（id，可省略）。
+关卡 `props[]` 可用 `size` 覆盖原型尺寸（例如不同大小的木箱），`tint` 可覆盖色调。
+
+### loot.json
+
+`tables{ 表名: [条目…] }`。条目：`weight`（>0 的有权条目按权重抽一项；省略 / 0 表示必掉）、`pickup`（pickup id、`null` 或条件对象 `{ifOwnedWeapon,then,else}`）、`offset`（相对掉落点偏移）。
+`enemies[].lootTable` 与 `props[].lootTable` 都引用这里的表名。返回值经 `Level_DropLootTable` 统一解释。
+
+### rules.json
+
+`maxHealth/maxArmor`、`startHealth/startArmor/startPitchRad`、`relicName/relicShort/relicRequired`、
+`gateRequiresRelics`、`startWeapon`、`startLoadout[{weapon,mag,reserve}]`、`allRelicsMessageKey`、`objectives[]`。
+`objectives[]` 顺序匹配，第一项满足所有条件者生效；可用条件：`ifDoorOpen`（door id）、`ifDoorClosed`、`ifRelicsAtLeast`（数字）、`ifDevAllRelics:true`、`ifDevUnlocked:true`；`text` 是 locale key，可含 `{relic}{got}{need}{missing}`。
+注意：`gateRequiresRelics` 与 `objectives` 里的阈值需要内容作者保持一致（当前都是 3），引擎不会替你把 `ifRelicsAtLeast` 改写成 `relicRequired`。
+
+### locale/zh-CN.json
+
+扁平的 `key → 文案模板` 映射（`comment` 键忽略）。`Loc_Fmt(key, "name", value, …, NULL)` 替换 `{name}` 占位符，返回轮转的静态缓冲；同一表达式里需要多次返回值时请立即 `snprintf` 拷贝。
+修改文案（新增汉字）后运行：
+
+```bash
+python tools/update_glyphs.py   # 只收集 C 字符串字面量 + JSON 文案值里的非 ASCII 字，写入 resources/fonts/ui_glyphs.txt
+```
+
+## 5. 添加 / 修改内容的检查清单
+
+**只改数值 / 改名 / 换贴图 / 换掉落 / 改关卡**：改对应 JSON → 运行游戏即可；不需要改 C，也不需要重新编译。
+（换贴图路径时确保文件在 `resources/` 下存在；法线贴图自动从亮度生成。）
+
+**新增一把武器**：
+1. 在 `defs/weapons.json` 里加一项（槽位为数组下标，最多 8 个）。可复用 `viewProfile` 并给出自己的 `sprites/锚点/枪口偏移/reticle/参数`。
+2. 若需要可拾取：在 `defs/pickups.json` 加一项 `effect:"weapon"`；在关卡 `pickups[]` 放一个该 id 的实例（`pos` 为底边中心世界坐标）。
+3. 若希望初始拥有：改 `rules.json → startLoadout`；检查 `help.key.weapon`、`game.version` 等文案按需更新（locale 属于内容）。
+4. 跑 `tools/run_autoshot.ps1` 确认。引擎自动处理数字键 1–8、滚轮、HUD 图标（`ui` 贴图按 112×56 采样）、缺省 / 菜单逻辑。
+
+**新增敌人**：在 `defs/enemies.json` 加一项（`sheet` 指向 8×7 图集；`lootTable` 指向 `loot.json` 的表）。关卡 `enemies[]` 用 `type:"<id>"`。若需要新的行为种类（例如近战），那属于引擎机制扩展，需要改 AI 状态机，而不仅是数据。
+
+**新增道具**：在 `defs/props.json` 加原型；关卡 `props[]` 放置；如可破坏，在 `loot.json` 加掉落表并填 `lootTable`。掉落物可引用任意已定义的 pickup id。
+
+**改地图布局**：直接编辑 `levels/obsidian_keep.json` 的 brushes / doors / lights / props / pickups / enemies / zones。`zones` 是 HUD 左上角区域名；`navCells` 要覆盖关闭的门阻断的寻路格；`spawn` 与传送门 `trigger` 是世界坐标。旧字符地图仅用于迁移溯源，不参与运行时。
+
+**新增一种“效果 / 行为”**（例如爆炸桶、新拾取物效果、近战敌人）：这是引擎能力缺口，应该在 `src/` 增加通用机制字段并在 `content.c` / 对应系统解释它，再在 JSON 里使用；不要把具体物品名写进引擎的分支。
+
+## 6. 引擎上限一览（`game.h`）
+
+| 常量 | 值 | 含义 |
+|---|---|---|
+| `MAX_WEAPONS` | 8 | 武器槽 / 武器原型数 |
+| `MAX_ENEMY_TYPES` | 8 | 敌人原型数 |
+| `MAX_PICKUP_TYPES` | 24 | 拾取物原型数 |
+| `MAX_PROP_TYPES` | 32 | 道具原型数 |
+| `MAX_LOOT_TABLES` / `MAX_LOOT_ENTRIES` | 16 / 16 | 掉落表数 / 每表条目数 |
+| `MAX_LEVEL_MATERIALS` / `MAX_BRUSHES` | 40 / 384 | 关卡材质 / 盒体与楼梯数 |
+| `MAX_DOORS` / `MAX_DOOR_NAV_CELLS` | 16 / 8 | 动态门数 / 每扇门关闭时阻断的寻路格 |
+| `MAX_WORLD_LIGHTS` / `MAX_GPU_LIGHTS` | 96 / 64 | 关卡光源数 / 每帧提交给着色器的光源数（超出取离相机最近的 64 盏） |
+| `MAX_LOC_ENTRIES`（content.c） | 320 | 文案 key 数 |
+| `MAX_OBJECTIVES`（content.c） | 16 | 目标提示规则数 |
+| `BuildGlyphList` 码点上限 | 1024 | 含 ASCII 32..126（95 个） |
+
+引擎不支持任意多边形 / 斜面自由几何（只有 box 与 stairs 两类 brush）；如果需要曲面、斜坡、多层重叠楼层、可破坏墙体，需要先扩展世界碰撞与网格生成机制，再数据化。

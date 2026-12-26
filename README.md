@@ -1,21 +1,85 @@
 # 黑曜堡 · OBSIDIAN KEEP
 
-一个用 **C99 + raylib 6.2** 写的复古第一人称射击游戏：世界先渲染到 640×400 的低分辨率画布，再经 Bayer 抖动、扫描线、暗角与胶片颗粒后处理放大到 1280×800。玩法节奏向早期 3D 时代靠拢——找钥匙、清房间、捡枪、爆头、闯过铁闸踏入圣所。
+一个用 **C99 + raylib** 写的复古第一人称射击游戏：世界先渲染到 640×400 的低分辨率画布，再经 Bayer 抖动、扫描线、暗角与胶片颗粒后处理放大到 1280×800。玩法节奏向早期 3D 时代靠拢——找钥匙、清房间、捡枪、爆头、闯过铁闸踏入圣所。
 
-> 开发基于 [raylib-quickstart](https://github.com/raylib-extras/raylib-quickstart) 模板，保留其 premake 构建体系与 `resource_dir.h`。
+> **v2.0 · 数据驱动关卡 + 引擎 / 内容包分离**
+> 地图不再是写死的 40×36 字符网格：`resources/levels/obsidian_keep.json` 用米制盒体与参数化楼梯描述真实 3D 空间；武器、敌人、拾取物、道具原型、掉落表、规则与全部界面文案都在 `resources/` 中，运行时由 `src/content.c` 加载。引擎只保留通用机制，改内容不用重编译。
 
-界面与 HUD 统一为像素风：使用 OpenGameArt 的 Dark Dwellers 9-slice 面板 / 四态按钮 / 横幅，搭配 Fusion Pixel 12px 中文像素字体（按 12 的整数倍点采样绘制），与 640×400 低分辨率画面保持一致。
+![古堡大厅（v2：抬高的木梁天花板、四根石柱、红毯矮台）](docs/screenshots/hall.png)
+![圣所石阶（v2：真实上升的 12 级台阶，通向 +2.8 m 的黑曜圣所）](docs/screenshots/stairs.png)
+![沉钟礼拜堂（v2：6.2 m 高拱顶、自发光彩窗冷光、可破坏长椅）](docs/screenshots/chapel.png)
 
-场景材质取自 ambientCG 的 1K CC0 写实材质（砖石、石板、木地板、金属板、地毯等，经过 mipmap + 双线性采样），并以 40×36 手工地图重建为「前庭 → 大厅 → 军械库 / 礼拜堂 → 石阶 → 圣所」的连贯关卡；箱子、油桶、长椅均可打碎并掉落补给。音效全部换成 OpenGameArt 的现成素材（枪声、按地面材质区分的脚步、敌人受击 / 惨叫 / 死亡声等）。
+## v2 核心变化
+
+### 1. 地图：从 2.5D 字符网格到结构化 3D 关卡
+
+| v1 | v2 |
+|---|---|
+| `resources/maps/castle.map`：40×36 字符，一格 2.2 m | `resources/levels/obsidian_keep.json`：米制 `brushes[]`（任意尺寸盒体 + 参数化楼梯） |
+| 所有墙 / 地板通高 4.4 m | 分房间层高：大厅 7.4 m、礼拜堂 6.2 m、圣所平台顶面之上 6.4 m、军械库 / 前厅 4.6 m、走廊 4.0 m |
+| 只有 y = 0 一层地面 | 真正的高差：12 级石阶（碰撞是连续坡面，镜头平滑抬升）→ **圣所高台 +2.8 m**；大厅中央新增 0.22 m 石台 + 0.015 m 红毯台面；殿堂木梁、礼拜堂 / 军械库横梁 |
+| 门是格子字符，按 E 瞬间变地板 | 动态门实体：木门是两扇绕门轴旋转的门板（106° 缓动），铁闸整体上升 4 m；打开时立即更新碰撞与寻路 |
+| 光源烘焙进顶点色 | 48 盏实时光源（37 壁灯 + 8 火盆 + 2 彩窗冷光 + 1 传送门辉光），逐像素衰减 + 火苗闪烁，无硬编码位置 |
+
+可编辑的核心内容：
+
+- `brushes[]`：`{"role":"floor|solid|ceiling|trim","type":"box|stairs","min":[x,y,z],"max":[x,y,z],"material":"…","collide":true}`；楼梯写 `steps` 与 `highSide`（`north/south/east/west` 哪边高）。
+- `doors[]`：`id/label/kind/min/max/material/swing|rise/navCells`。
+- `lights[]`：`style: sconce | brazier | fill` + `pos/color/radius/intensity/scale/flicker`（sconce / brazier 的 `pos` 是托架或火盆底端锚点，光源中心由引擎按 `scale` 推导）。
+- `materials{}`：贴图 + `roughness / metalness / normalStrength / uvMeters / emissive / tint / uvFit`。
+- `props[] / pickups[] / enemies[]`：只写 `type/kind` + 世界坐标 + 可选 `size`（参考内容包里的原型）。
+- `zones[]`：HUD 区域名；`landmarks[]`：旗帜与传送门（含胜利触发点与半径）；`atmosphere{}`：环境光、冷色主光、雾、曝光。
+- `spawn{}`：玩家出生点与朝向。
+
+详见 [resources/CONTENT_GUIDE.md](resources/CONTENT_GUIDE.md)。旧字符地图与迁移脚本保留在 `tools/legacy/`，`python tools/import_castle_v1.py` 可重现初版迁移（之后 JSON 是唯一数据源，请直接改 JSON）。
+
+### 2. 渲染：raylib Mesh / Material / Shader 的完整 3D 用法
+
+- 静态世界按材质合并为带 **切线（tangents）** 的 `Mesh`，逐材质 `Material`（albedo + normal 两个 sampler）绘制。
+- **运行时法线贴图**：启动时由每张漫反射贴图的亮度场（3×3 模糊 + 中心差分）生成切线空间法线贴图（循环边界避免平铺接缝），`world.fs` 用逐顶点切线做 TBN 法线映射。
+- **动态点光**：`World_SetupShader` 每帧把最多 64 盏光源的位置 / 半径 / 颜色×强度打包成 `vec4` 数组传给 `world.fs` 与 `prop.fs`；窗口化平方衰减、Lambert 漫反射、Blinn-Phong 高光（粗糙度→高光指数、金属度→F0）。
+- **冷色方向主光 + 半球环境光**：给火把照不到的背光面塑形，避免纯平。
+- **自发光彩窗**：`wall_window` 材质 `uvFit` 整幅贴图 + emissive 1.15，配合两盏冷蓝补光。
+- **接地软阴影**：道具与角色脚下的径向渐变 alpha 面片（`shadow.vs/fs`）。
+- **曝光色调映射**：`1 - exp(-color * exposure)`（曝光值来自关卡 `atmosphere.exposure`）。
+- 道具（木箱、油桶、石柱、长椅、火盆座…）继续共享单位立方体 / 圆柱网格，`prop.fs` 三向投影 UV + 同一套实时光照 + 法线映射。
+- 保留原有的 640×400 低分辨率 + `post.fs`（抖动 / 扫描线 / 暗角 / 受伤 / 低血 / 枪口闪光）复古输出管线；像素风 UI 与中文字体不变。
+
+渲染一帧的顺序：`Render_Frame` → `World_SetupShader(world/prop)` → 3D 目标：`DrawSky` → `World_DrawBatches` → `World_DrawDoors` → `World_DrawGroundShadows` → `World_DrawProps` → 场景精灵 / 敌人 / 拾取物 / 贴花 → `post.fs` → 第一人称武器 → HUD。
+
+### 3. 引擎与内容包分离
+
+`resources/game.json` 是内容包入口清单；`src/content.c` 是唯一的“内容加载器”。引擎只认识格式和通用机制，不认识具体武器名、敌人名或数值。
+
+```
+resources/game.json                 入口清单
+ ├─ levels/obsidian_keep.json       关卡几何 / 门 / 光源 / 摆放 / 区域 / 地标 / 大气
+ ├─ defs/weapons.json               武器：名称、弹匣、伤害、散布、后坐力、爆头倍率、开火音效、持枪贴图与锚点、准星参数…
+ ├─ defs/enemies.json               敌人原型：生命、速度、射程、点射、伤害、得分、图集、音效、boss 特性、掉落表…
+ ├─ defs/pickups.json               拾取物：治疗 / 护甲 / 弹药 / 武器 / 遗物计数效果、贴图、浮动脉冲、提示与音效…
+ ├─ defs/props.json                 道具原型：形状、材质、尺寸、色调、耐久、受击材质、掉落表…
+ ├─ defs/loot.json                  加权掉落表（支持 ifOwnedWeapon 条件与 offset）
+ ├─ defs/rules.json                 开局生命/护甲/装备、遗物需求、铁闸需求、目标提示规则
+ └─ locale/zh-CN.json               菜单 / HUD / 帮助 / 提示 / 结算 / 开发者面板全部文案模板
+```
+
+- **武器**按数组顺序映射到槽位；`viewProfile` 选择引擎内置的持枪动作档案（`pistol` / `shotgun` / `smg`），贴图、锚点、枪口偏移、后坐位移、准星参数逐把配置。数字键 1–8 与滚轮切换按 `weaponCount` 工作。
+- **敌人**按 `enemies.json` 顺序成为原型下标；`boss / painSound / stagger / tint / muzzleColor / deathMessageKey` 等是通用字段，不再有 `ENEMY_INQUISITOR` 之类的代码特判。
+- **拾取物**的 `effect` 是五种通用效果（`health / armor / ammo / weapon / sigil`），提示模板与颜色在原型里；引擎的拾取规则解释器不写死具体物品。
+- **道具**的关卡实例只引用 `defs/props.json` 的 `type`；`lootTable` 引用 `defs/loot.json` 的表名。
+- **规则**：`rules.json` 的 `relicRequired / gateRequiresRelics / startLoadout / startWeapon / objectives[]` 驱动开局、铁闸解锁、目标条（`Game_ObjectiveText` 现在只是 `Content_ObjectiveText` 的薄包装）。
+- **UI 文案**全部迁入 `locale/zh-CN.json`（模板支持 `{name}` 占位符，`Loc_Fmt` 替换）；`tools/update_glyphs.py` 会从 C 字符串字面量与 JSON 文案值中收集用字，刷新 `resources/fonts/ui_glyphs.txt`（当前约 380 个字形，无缺字警告）。
+- 世界贴图（`g_texWorld[]` / `g_texNormal[]`）仍由 `assets.c` 按引擎材质槽位加载，关卡 `materials{}` 通过贴图名引用；引擎共享着色器、字体、音效与粒子贴图属于引擎资产层。
 
 ## 玩法一览
 
-- **目标**：夜闯黑曜堡。从黑曜前庭沿走廊推开木门进入圆厅，在军械库、沉钟礼拜堂、大厅西南高台各取得一枚 **黑曜圣印**，再到大厅北侧石阶顶按 `E` 升起铁闸，穿过铁闸踏入「黑曜圣所」的传送门即通关。HUD 底部目标条会随进度提示下一步。
-- **敌人**：守卫、精锐守卫与审判官（BOSS）共 14 名，分布在大厅、军械库、礼拜堂与圣所。会听枪声警觉、按 BFS 距离场寻路、有视线才停下点射；爆头有额外伤害倍率。
+- **目标**：夜闯黑曜堡。从黑曜前庭沿走廊推开木门进入圆厅，在军械库、沉钟礼拜堂、大厅高台各取得一枚 **黑曜圣印**，再到大厅北侧沿石阶而上、在石阶顶按 `E` 升起铁闸，穿过铁闸踏上高台踏入「黑曜圣所」的传送门即通关。HUD 底部目标条随进度提示下一步。
+- **敌人**：守卫、精锐守卫与审判官（BOSS）共 14 名，分布在大厅、军械库、礼拜堂与圣所高台。会听枪声警觉、按 BFS 距离场寻路（寻路网格由几何自动反推）、有视线才停下点射；爆头有额外伤害倍率。高台上的审判官与精锐会沿楼梯追击。
 - **武器**：手枪（开局自带）、霰弹枪（礼拜堂祭坛前）、冲锋枪（军械库西侧枪架）；各自拥有独立弹匣 / 备弹、后坐力、装填时间与第一人称视图模型。
-- **可破坏场景**：木箱（40 HP）、油桶（32 HP）、教堂长椅（70 HP）被子弹击中会震颤，打碎后溅出对应材质的碎片（木屑 / 金属火花 / 石渣）并在地上掉落补给；叠放的木箱底层被打碎时，上层会落到地面。
-- **反馈**：命中顿帧、屏幕震动、FOV / 滚转冲击、枪口火球与星形闪光、旋转弹孔贴花、血花精灵与血雾粒子、连击与爆头提示。
-- **音效**：手枪 / 霰弹枪 / 冲锋枪 / 敌人枪声各不相同；脚步按脚下材质分为石质、木质、地毯三组各 4 个变体；敌人警觉、受击、死亡与审判官低吼均有独立音效。
+- **可破坏场景**：木箱（40 HP）、油桶（32 HP）、教堂长椅（70 HP）被子弹击中会震颤，打碎后溅出对应材质的碎片并在地上掉落补给；叠放的木箱底层被打碎时上层会落到地面。掉落表在 `defs/loot.json`。
+- **真实高差**：大厅中央是 0.22 m 矮台（石台 + 红毯）；穿过铁闸后是 12 级石阶通向 +2.8 m 的圣所高台；玩家可迈上 ≤0.36 m 的台阶，跳跃时按重力落地；敌人沿同一套地面查询行走。
+- **反馈**：命中顿帧、屏幕震动、FOV / 滚转冲击、枪口火球与星形闪光、旋转弹孔贴花（贴合真实法线）、血花 / 血雾、连击与爆头提示。
+- **音效**：按脚下材质（石 / 木 / 地毯）区分脚步；枪声、敌人枪声、警觉 / 受击 / 死亡、铁闸与木门均有独立音效。
 - **状态**：标题 → 游戏 → 暂停 / 帮助 / 阵亡 / 胜利；按击杀、命中率、用时与承伤结算得分。
 
 ### 操作
@@ -26,130 +90,106 @@
 | 视角 | 鼠标 / 方向键 |
 | 开火 | 鼠标左键 |
 | 装填 | `R` |
-| 切换武器 | `1` 手枪 · `2` 霰弹枪 · `3` 冲锋枪（滚轮也可切换） |
+| 切换武器 | `1`–`8`（当前内容为 手枪 / 霰弹枪 / 冲锋枪）· 滚轮 |
 | 下蹲 / 跳跃 | `Ctrl` 或 `C` / `空格` |
 | 冲刺 | `Shift` |
-| 互动 | `E`（开木门 · 开铁闸；准星对准时出现提示） |
+| 互动 | `E`（开木门 · 开铁闸；靠近准星对准后按） |
 | 暂停 | `Esc` |
 | 截图 | `F12` → `screenshots/obsidian_keep_XX.png` |
 
-### 武器
+### 开发者（测试）模式
 
-| 武器 | 弹匣 / 备弹 | 伤害 | 射速 | 弹药 | 特性 |
-|---|---|---|---|---|---|
-| 手枪 | 12 / 96 | 22 | 0.33 s 半自动 | 子弹 | 爆头 ×2.6，中距离最稳，开局自带 |
-| 霰弹枪 | 6 / 36 | 11 × 8 弹丸 | 0.80 s | 霰弹 | 近距离爆发，爆头 ×1.7，礼拜堂祭坛前拾取 |
-| 冲锋枪 | 32 / 160 | 13 | 0.085 s 全自动 | 子弹 | 弹道散布大，压制用，爆头 ×2.0，军械库西侧拾取 |
-
-### 敌人
-
-| 敌人 | 生命 | 伤害 | 点射 | 得分 | 备注 |
-|---|---|---|---|---|---|
-| 守卫 | 48 | 15 | 2 发 / 1.55 s | 100 | 灰蓝制服，数量最多 |
-| 精锐守卫 | 84 | 19 | 3 发 / 1.30 s | 250 | 暗红制服，反应更快 |
-| 审判官（BOSS） | 380 | 23 | 5 发 / 1.10 s | 1000 | 黑曜圣所，体型 1.72×，近距离压制力最强 |
-
-### 关卡区域
-
-一张 40×36 的手工网格地图（`resources/maps/castle.map`，一格 = 2.2 m），按所在格自动显示区域名：
-
-| 区域 | 位置 | 内容 |
-|---|---|---|
-| 黑曜前庭 | 南侧出生房（木地板） | 起点、壁灯、木箱 / 油桶、少量补给；北面走廊尽头是通往大厅的木门 |
-| 前庭走廊 | 前庭与大厅之间 | 2 格宽石砖走廊，两侧火把 |
-| 古堡大厅 | 中央圆厅（石板地 + 红地毯） | 4 根石柱、4 座火盆、8 面壁灯，5 名敌人（含 1 精锐）；西南高台放第 3 枚圣印；西、东、南三面通向各翼，北面是通往石阶的开口 |
-| 军械库 | 西翼（西走廊，木地板） | 枪匠工作台、圣印台（第 2 枚圣印）、**冲锋枪枪架**与冲锋枪弹药、护甲、木箱堆、油桶，2 名守卫 |
-| 沉钟礼拜堂 | 东翼（东走廊，石砖地） | 北墙两扇彩窗 + 冷色月光、祭坛（第 1 枚圣印）、4 张可破坏长椅、霰弹枪、2 名精锐 + 2 名守卫 |
-| 圣所石阶 | 大厅正北 | 2 格宽石阶（`=` 台阶材质）通向铁闸，两侧火把 |
-| 黑曜圣所 | 最北（深色岩壁） | 铁闸后的终点竞技场：4 座火盆 / 壁灯、2 根暗岩柱、审判官 + 2 精锐，传送门触发胜利 |
-
-### 破坏与掉落
-
-- 准星对准木箱 / 油桶 / 长椅开火即可削减其耐久，受击时物体会短暂抖动；耐久归零后物体会碎成对应材质的粒子并留下烟尘。
-- 木箱掉落：子弹、绷带、霰弹（已拥有霰弹枪时）、冲锋枪弹药（已拥有冲锋枪时），或护甲 / 治疗药剂。
-- 油桶掉落：子弹、绷带或护甲；教堂长椅掉落护甲或治疗药剂。
-- 掉落物直接落在被破坏物所在位置，会自动避开墙体；只有存活（未被破坏）的物件才会阻挡移动、子弹与寻路。
-
-## 开发者（作弊）模式
-
-在标题界面、游戏中或暂停界面 **1.6 秒内依次按 `O → K → V`** 打开开发者面板（游戏中开启会先暂停）。`W / S` 或方向键选择，`Enter` 或 `V` 确认，`Esc` 关闭。
-
-| 选项 | 效果 |
-|---|---|
-| 生命不减 | 忽略全部敌方伤害 |
-| 无限弹药 | 开火不扣弹匣，装填不耗备弹，空弹匣直接补满 |
-| 一击必杀 | 任意命中造成 99999 伤害（对 BOSS 同样生效） |
-| 万能圣印 | 不拾取圣印也可升起铁闸 |
-| 解锁全部武器 | 三把枪入库并补满满弹匣与备弹 |
-| 补满生命与护甲 | 生命、护甲回满 |
-| 补满全部弹药 | 现有武器弹匣与备弹回满 |
-| 返回游戏 | 关闭面板回到原状态 |
-
-- 开关在同一进程内重开游戏后保留，重新启动程序后重置。
-- 使用过作弊的对局会在 HUD 顶部显示绿色状态条（如「开发者 · 无限弹药」），弹药旁显示「不限」，结算标记为「非正常通关」。
-- 实现位于 `src/dev.c`、`src/game.c`、`src/player.c`、`src/render.c`，纯本地内存状态，无网络与后台行为。
+在标题 / 游戏 / 暂停界面 1.6 秒内依次按 `O → K → V` 打开开发者面板：生命不减、无限弹药、一击必杀、万能圣印、解锁全部武器、补满生命与护甲、补满全部弹药、返回游戏。开关仅在本次进程内保留，用过作弊的对局不计正常战绩。面板文案也在 `locale/zh-CN.json`。
 
 ## 构建
 
-需要 MinGW-w64 GCC（推荐 [w64devkit](https://github.com/skeeto/w64devkit/releases)）或 Visual Studio 2022/2026，以及随模板附带的 raylib 6.2。
+需要 MinGW-w64 GCC（推荐 [w64devkit](https://github.com/skeeto/w64devkit/releases)）或 Visual Studio，以及模板附带的 raylib 源码（`build/external/raylib-master`，当前宏版本 6.5.0）。
 
-**MinGW-w64（已带生成好的 makefile，可直接构建）**
+**MinGW-w64**
 
 ```bash
-mingw32-make config=release_x64
+mingw32-make config=release_x64 FPS
 # 产物：bin/Release/FPS.exe
 ```
 
-**Visual Studio 2022 / 2026**
+`FPS.make` 已手工补入新增的 `src/json.c` 与 `src/content.c` 的对象规则；`build/premake5.lua` 用通配符 `../src/**.c`，若用 premake 重新生成工程也会自动包含它们。
+
+**重新生成工程文件（Visual Studio / 可选）**
 
 ```bat
-build-VisualStudio2022.bat
-:: 之后打开 build/ 下生成的 .sln 编译运行
+build-MinGW-W64.bat        :: premake5 gmake && mingw32-make clean（随后再构建）
+build-VisualStudio2022.bat :: 生成 build/ 下 .sln
 ```
 
-**重新生成工程文件（可选）**
+运行时 `SearchAndSetResourceDir("resources")` 会把工作目录切进 `resources/`，所以请从仓库根目录或 `bin/Release/` 启动，并保持 `resources/` 目录完整。
 
-```bat
-build-MinGW-W64.bat
-:: 会在 build/ 重新生成 makefile 并清理，随后再执行 mingw32-make config=release_x64
+## 自动回归与截图验收
+
+`src/autoshot.c` 仅在 `-DAUTOSHOT` 构建时链接：它走完整流程并截 15 张图到 `screenshots/shot_*.png`，同时把断言写入日志。仓库带一个开发者脚本：
+
+```powershell
+powershell -File tools/run_autoshot.ps1
 ```
 
-运行时 `SearchAndSetResourceDir("resources")` 会把工作目录切到 `resources/`，所以从仓库根目录或 `bin/Release/` 启动均可。
+它用 MinGW gcc 编译 `bin/Release/FPS_autoshot.exe`（链接已有的 `bin/Release/raylib.lib`，需先完成上面的 release 构建），运行并把日志写到 `screenshots/autoshot_v2.log`。当前最后一次运行的断言全部通过：
+
+```
+INTERACT TEST: prompt="按 E 推开木门" kind=1 door=front_door
+INTERACT TEST: after E doorOpened=1 walkable=1 movedThrough=1 prompt=""
+INTERACT TEST armory door: door=1 opened=1
+INTERACT TEST chapel door: door=2 opened=1
+INTERACT TEST gate: lockedKind=2 staysShut=1 unlockedKind=3 opened=1
+HEIGHT TEST: hallY=0.00 rampPos=(42.90,2.04,19.40) onRamp=1 rampFree=1 plateauY=2.80 plateauFound=1 bossOnPlateau=1
+```
+
+`HEIGHT TEST` 用 `World_MoveActor` 把探针从大厅沿楼梯走到坡面中段，验证地面高度连续上升到 2.04 m、坡面无阻挡、圣所平台顶面 2.80 m、BOSS 出生在平台上。
 
 ## 目录结构
 
 ```
 FPS/
-├─ src/                     C99 源码
-│  ├─ main.c                入口：建窗口 → 定位资源 → 主循环
-│  ├─ resource_dir.h        raylib-quickstart 模板自带
-│  ├─ game.h                共享头：常量、枚举、结构体、全局与函数原型
-│  ├─ assets.c              贴图 / 字体 / 音效 / 音乐 / 着色器加载
-│  ├─ world.c               地图解析、网格批处理、碰撞、射线、距离场、烘焙光照
-│  ├─ level.c               火把、道具、拾取物、敌人布点与关卡重建
-│  ├─ player.c              移动 / 武器 / 拾取 / 互动 / 视图模型 / 准星与命中反馈
-│  ├─ enemy.c               三种敌人 AI、BFS 寻路、帧选择、射击与硬直
-│  ├─ fx.c                  粒子、曳光、血花、弹孔、消息、拾取物
-│  ├─ render.c              世界与精灵渲染、后处理、HUD
-│  ├─ game.c                状态机、菜单与叠加层、计分、开发者面板
-│  ├─ dev.c                 开发者模式开关与输入
-│  ├─ hud.c                 字体辅助
-│  └─ autoshot.c            仅 -DAUTOSHOT 编译的自动截图脚本
-├─ resources/               运行时素材
-│  ├─ textures/ sprites/ ui/ sky/ shaders/ maps/ fonts/ audio/
-│  ├─ weapon/               武器与特效素材源（Freedoom / OpenGameArt / Kenney）及适配脚本
-│  ├─ textures/SOURCES.md   世界材质的 ambientCG assetId、来源与许可
-│  ├─ audio/SOURCES.md      全部音效的 OpenGameArt 来源、作者、许可与截取范围
-│  ├─ DEVELOPMENT_GUIDE.md  开发与交接文档：架构、每帧调用链、全部函数索引、数值与扩展指南
-│  └─ DEVELOPMENT_NOTES.md  各轮开发说明、素材来源与许可
-├─ screenshots/             F12 与自动截图输出（未纳入版本库）
-├─ build/ bin/ obj/         premake 工程与编译产物
+├─ src/                        C99 引擎源码（约 1 万行）
+│  ├─ main.c                   入口：窗口 / 资源定位 / 主循环
+│  ├─ game.h                   共享类型、引擎上限、内容包结构体、模块原型
+│  ├─ content.c                内容包加载器（manifest → 武器/敌人/拾取/道具/掉落/规则/文案）
+│  ├─ json.c / json.h          零依赖只读 JSON DOM 解析器
+│  ├─ world.c                  v2 世界：几何 / 碰撞与高度 / 射线 / 动态门 / 寻路 / 光照 / 网格 / 阴影 / 道具
+│  ├─ level.c                  关卡实例化（道具、拾取物、敌人）与加权掉落表解释器
+│  ├─ assets.c                 世界贴图与法线贴图生成、字体、音效、着色器、后处理
+│  ├─ player.c                 移动 / 武器状态机 / 拾取 / 交互 / 视图模型 / 准星反馈
+│  ├─ enemy.c                  数据驱动敌人原型 + AI 状态机 / BFS / 视线 / 点射
+│  ├─ fx.c                     粒子、曳光、弹孔、血花、消息、拾取物
+│  ├─ render.c                 渲染管线：3D 场景 → 后处理 → HUD
+│  ├─ game.c                   状态机、菜单与覆盖层（文案来自 locale）
+│  ├─ dev.c                    开发者面板
+│  ├─ hud.c                    字体辅助
+│  ├─ autoshot.c               仅 -DAUTOSHOT：自动截图与回归
+│  └─ qa_*.c                   预生成 makefile 的空占位文件（历史遗留）
+├─ resources/                  运行时资源（内容包 + 引擎素材）
+│  ├─ game.json                内容包入口清单
+│  ├─ levels/obsidian_keep.json  v2 关卡（唯一关卡数据源）
+│  ├─ defs/                    weapons / enemies / pickups / props / loot / rules
+│  ├─ locale/zh-CN.json        界面与提示文案
+│  ├─ shaders/                 world / prop / sprite / post / shadow 着色器
+│  ├─ textures/ sprites/ ui/ sky/ fonts/ audio/ weapon/  美术与声音素材（见各 SOURCES.md）
+│  ├─ CONTENT_GUIDE.md         内容格式、引擎边界与扩展指南
+│  ├─ DEVELOPMENT_GUIDE_v2.md  v2 架构、调用链、关键算法、踩坑与扩展方向
+│  ├─ DEVELOPMENT_GUIDE.md     v1 历史交接文档（已标注过时）
+│  └─ DEVELOPMENT_NOTES.md     各轮开发说明
+├─ tools/
+│  ├─ import_castle_v1.py      一次性迁移脚本（旧字符地图 + 旧 level.c → v2 JSON）
+│  ├─ legacy/                  迁移时的旧输入快照（castle_v1.map / level_v1.c）
+│  ├─ update_glyphs.py         从 C 字面量与 JSON 文案刷新 fonts/ui_glyphs.txt
+│  └─ run_autoshot.ps1         构建并运行截图回归
+├─ docs/screenshots/           README 展示图（autoshot 当前输出）
+├─ screenshots/                本地 F12 与回归输出（未纳入版本库）
+├─ build/ bin/ obj/            premake 工程、raylib 源码与编译产物
 └─ Makefile / FPS.make / raylib.make / build-*.bat
 ```
 
 ## 素材与许可
 
-全部素材均来自现成免费资源（CC0 为主，个别为 CC-BY 3.0 / OGA-BY / BSD-3-Clause / SIL OFL），只做裁剪、缩放、转码、透明通道整理或 9-slice 拉伸，**没有任何程序化绘制或 AI 生成内容**：
+全部素材均来自现成免费资源（CC0 为主，个别为 CC-BY 3.0 / OGA-BY / BSD-3-Clause / SIL OFL），只做裁剪、缩放、转码、透明通道整理或 9-slice 拉伸，**没有任何程序化绘制或 AI 生成内容**（运行时由亮度场推导的法线贴图是已有 1K 漫反射贴图的派生数据，不引入新素材）：
 
 | 来源 | 用途 | 许可 |
 |---|---|---|
@@ -175,13 +215,13 @@ FPS/
 | [Blood splat](https://opengameart.org/content/blood-splat)（TobiasM） | 血花精灵贴图 | CC0 |
 | [Kenney Particle Pack](https://kenney.nl/assets/particle-pack) | 枪口烟 / 尘土烟雾 | CC0 |
 | [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)（缝合像素字体 12px 比例版，TakWolf） | 界面与 HUD 字体（中文 + 拉丁全字集，`resources/fonts/`） | SIL OFL 1.1 |
-| 原项目素材（部分氛围与界面音效、天空等） | 场景与音效（本轮未改动部分） | 见 `resources/DEVELOPMENT_NOTES.md` |
+| 原项目素材（部分氛围与界面音效、天空等） | 场景与音效（未改动部分） | 见 `resources/DEVELOPMENT_NOTES.md` |
 
 逐项映射、加工方式与完整署名见 `resources/textures/SOURCES.md`、`resources/audio/SOURCES.md`、`resources/weapon/fx_src/SOURCES.md`、`resources/weapon/freedoom_src/COPYING.md`、`resources/ui/dd/SOURCES.md`、`resources/ui/icons_src/SOURCES.md` 与 `resources/DEVELOPMENT_NOTES.md`。
 
 ## 致谢
 
-- [raylib](https://github.com/raysan5/raylib) — 简单好用的游戏编程库
+- [raylib](https://github.com/raysan5/raylib) — 简单好用的游戏编程库（Mesh / Material / Shader / rlgl）
 - [raylib-quickstart](https://github.com/raylib-extras/raylib-quickstart) — 项目模板与 `resource_dir.h`
 - [ambientCG](https://ambientcg.com) — CC0 写实材质库
 - [Freedoom](https://freedoom.github.io/) — 开源 Doom 风格素材
