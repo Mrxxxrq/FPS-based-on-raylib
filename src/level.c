@@ -10,6 +10,12 @@ int g_extraLightCount = 0;
 Prop g_props[MAX_PROPS];
 int g_propCount = 0;
 
+/* Loot table ids stored in Prop.loot (see Level_OnPropDestroyed). */
+enum { LOOT_NONE = 0, LOOT_CRATE = 1, LOOT_BENCH = 2, LOOT_BARREL = 3 };
+
+/* Wall side of a floor cell that touches a wall (used to hang sconces). */
+enum { SIDE_N = 0, SIDE_S, SIDE_W, SIDE_E };
+
 float Level_CellX(float cx) { return cx * CELL; }
 float Level_CellZ(float cz) { return cz * CELL; }
 Vector3 Level_CellPos(float cx, float cz) { return (Vector3){ cx * CELL, 0.0f, cz * CELL }; }
@@ -34,18 +40,43 @@ static void AddWallTorch(float cx, float cz, float y, float scale, float intensi
     AddTorch(cx, cz, y, scale, false, intensity, radius, col);
 }
 
+/* Hang a sconce on the wall touching floor cell (fcx, fcz) on the given side.
+ * The sprite sits a few centimetres in front of the wall face so it never
+ * clips into the masonry. */
+static void AddTorchOnWall(int fcx, int fcz, int side, float y, float scale, float intensity, float radius, Color col)
+{
+    float cx = fcx + 0.5f, cz = fcz + 0.5f;
+    if (side == SIDE_N) cz = fcz + 0.07f;
+    else if (side == SIDE_S) cz = fcz + 0.93f;
+    else if (side == SIDE_W) cx = fcx + 0.07f;
+    else cx = fcx + 0.93f;
+    AddWallTorch(cx, cz, y, scale, intensity, radius, col);
+}
+
+static Prop *AllocProp(float cx, float cz, float y, float sx, float sy, float sz, int tex, bool round, Color tint)
+{
+    if (g_propCount >= MAX_PROPS) return NULL;
+    Prop *p = &g_props[g_propCount++];
+    memset(p, 0, sizeof(*p));
+    p->pos = (Vector3){ cx * CELL, y, cz * CELL };   /* cx/cz in cell units, y = bottom height in metres */
+    p->size = (Vector3){ sx, sy, sz };
+    p->tex = tex;
+    p->solid = true;
+    p->round = round;
+    p->tint = tint;
+    p->hp = -1.0f;          /* indestructible by default */
+    p->maxHp = -1.0f;
+    p->mat = PROP_MAT_STONE;
+    p->loot = LOOT_NONE;
+    return p;
+}
+
 static void AddBrazierBase(float cx, float cz, float scale)
 {
     /* Non-solid carved stone bowl that carries the brazier flame. */
-    if (g_propCount >= MAX_PROPS) return;
-    Prop *p = &g_props[g_propCount++];
-    memset(p, 0, sizeof(*p));
-    p->pos = (Vector3){ cx * CELL, 0.0f, cz * CELL };
-    p->size = (Vector3){ 0.84f * scale, 0.96f * scale, 0.84f * scale };
-    p->tex = TEX_WALL_STONE_ROUGH;
-    p->solid = false;
-    p->round = true;
-    p->tint = (Color){ 188, 178, 168, 255 };
+    Prop *p = AllocProp(cx, cz, 0.0f, 0.84f * scale, 0.96f * scale, 0.84f * scale,
+                        TEX_FLOOR_STEP, true, (Color){ 178, 172, 168, 255 });
+    if (p) p->solid = false;
 }
 
 static void AddBrazier(float cx, float cz, float scale, float intensity, float radius, Color col)
@@ -64,32 +95,33 @@ static void AddExtraLight(float cx, float cz, float y, Color col, float radius, 
 
 static void AddProp(float cx, float cz, float y, float sx, float sy, float sz, int tex, bool round, Color tint)
 {
-    if (g_propCount >= MAX_PROPS) return;
-    Prop *p = &g_props[g_propCount++];
-    memset(p, 0, sizeof(*p));
-    p->pos = (Vector3){ cx * CELL, y, cz * CELL };
-    p->size = (Vector3){ sx, sy, sz };
-    p->tex = tex;
-    p->solid = true;
-    p->round = round;
-    p->tint = tint;
+    AllocProp(cx, cz, y, sx, sy, sz, tex, round, tint);
 }
 
+static void AddPillar(float cx, float cz, float size, int tex, Color tint)
+{
+    AddProp(cx, cz, 0.0f, size, WALL_HEIGHT, size, tex, false, tint);
+}
+
+/* Breakable wooden crate: drops supplies when shot apart. */
 static void AddCrate(float cx, float cz, float y, float size)
 {
-    AddProp(cx, cz, y, size, size, size, TEX_CRATE, false, WHITE);
+    Prop *p = AllocProp(cx, cz, y, size, size, size, TEX_CRATE, false, (Color){ 236, 228, 216, 255 });
+    if (p) { p->hp = p->maxHp = 40.0f; p->mat = PROP_MAT_WOOD; p->loot = LOOT_CRATE; }
 }
 
-static void AddPillar(float cx, float cz, float size, int tex, bool outdoor)
-{
-    float tone = outdoor ? 200.0f : 178.0f;
-    Color tint = { (unsigned char)tone, (unsigned char)tone, (unsigned char)tone, 255 };
-    AddProp(cx, cz, 0.0f, size, 4.2f, size, tex, false, tint);
-}
-
+/* Breakable metal drum. */
 static void AddBarrel(float cx, float cz, float diameter, float height)
 {
-    AddProp(cx, cz, 0.0f, diameter, height, diameter, TEX_BARREL, true, (Color){ 235, 225, 215, 255 });
+    Prop *p = AllocProp(cx, cz, 0.0f, diameter, height, diameter, TEX_BARREL, true, (Color){ 226, 226, 232, 255 });
+    if (p) { p->hp = p->maxHp = 32.0f; p->mat = PROP_MAT_METAL; p->loot = LOOT_BARREL; }
+}
+
+/* Breakable wooden bench / pew. */
+static void AddBench(float cx, float cz, float sx, float sy, float sz, Color tint)
+{
+    Prop *p = AllocProp(cx, cz, 0.0f, sx, sy, sz, TEX_FLOOR_WOOD_DARK, false, tint);
+    if (p) { p->hp = p->maxHp = 70.0f; p->mat = PROP_MAT_WOOD; p->loot = LOOT_BENCH; }
 }
 
 static void BuildLevelGeometry(void)
@@ -98,158 +130,192 @@ static void BuildLevelGeometry(void)
     g_extraLightCount = 0;
     g_propCount = 0;
 
-    const Color warm = { 255, 152, 74, 255 };
-    const Color warmHall = { 255, 162, 86, 255 };
-    const Color warmCrypt = { 255, 142, 70, 255 };
-    const Color warmCursed = { 255, 116, 70, 255 };
+    /* Warm torch light, kept fairly neutral so the stone and wood textures
+     * keep their real colours instead of turning everything orange. */
+    const Color warm = { 255, 182, 122, 255 };
+    const Color warmHall = { 255, 186, 130, 255 };
+    const Color warmCursed = { 255, 142, 104, 255 };
+    const Color coolGlass = { 132, 162, 255, 255 };
+    const Color stoneTint = { 206, 200, 194, 255 };
+    const Color darkStoneTint = { 168, 162, 190, 255 };
+    const Color woodTint = { 228, 214, 196, 255 };
+    const Color pewTint = { 214, 196, 172, 255 };
 
-    /* ---------------- Courtyard ---------------- */
-    AddWallTorch(17.5f, 26.07f, 1.95f, 1.0f, 1.05f, 8.4f, warm);
-    AddWallTorch(22.5f, 26.07f, 1.95f, 1.0f, 1.05f, 8.4f, warm);
-    AddBrazier(15.6f, 30.1f, 1.25f, 1.35f, 10.5f, warm);
-    AddBrazier(24.4f, 30.1f, 1.25f, 1.35f, 10.5f, warm);
+    /* ======================= Spawn chamber (黑曜前庭) ======================= */
+    AddTorchOnWall(17, 29, SIDE_N, 1.95f, 1.0f, 1.05f, 8.2f, warm);
+    AddTorchOnWall(22, 29, SIDE_N, 1.95f, 1.0f, 1.05f, 8.2f, warm);
+    AddTorchOnWall(16, 31, SIDE_W, 1.95f, 1.0f, 1.05f, 8.0f, warm);
+    AddTorchOnWall(23, 31, SIDE_E, 1.95f, 1.0f, 1.05f, 8.0f, warm);
+    AddCrate(16.5f, 32.5f, 0.0f, 1.05f);
+    AddCrate(16.5f, 32.5f, 1.05f, 0.88f);
+    AddCrate(23.5f, 32.5f, 0.0f, 1.05f);
+    AddBarrel(23.5f, 29.5f, 0.72f, 0.95f);
 
-    AddPillar(14.5f, 27.2f, 1.0f, TEX_WALL_STONE_ROUGH, true);
-    AddPillar(25.5f, 27.2f, 1.0f, TEX_WALL_STONE_ROUGH, true);
-    AddPillar(14.5f, 32.5f, 1.0f, TEX_WALL_STONE_ROUGH, true);
-    AddPillar(25.5f, 32.5f, 1.0f, TEX_WALL_STONE_ROUGH, true);
-    AddCrate(10.0f, 29.2f, 0.0f, 1.1f);
-    AddCrate(11.12f, 29.25f, 0.0f, 1.1f);
-    AddCrate(10.55f, 29.22f, 1.1f, 0.95f);
-    AddCrate(22.9f, 27.0f, 0.0f, 0.95f);
-    AddCrate(29.9f, 32.7f, 0.0f, 0.9f);
-    AddBarrel(12.0f, 32.2f, 0.72f, 0.95f);
-    AddBarrel(28.4f, 32.7f, 0.72f, 0.95f);
-    /* dry fountain */
-    AddProp(27.6f, 30.3f, 0.0f, 2.8f, 0.9f, 2.8f, TEX_WALL_STONE_ROUGH, true, (Color){ 190, 190, 200, 255 });
+    /* ======================= South corridor (前庭走廊) ======================= */
+    AddTorchOnWall(19, 26, SIDE_W, 1.92f, 0.92f, 0.92f, 7.2f, warm);
+    AddTorchOnWall(20, 27, SIDE_E, 1.92f, 0.92f, 0.92f, 7.2f, warm);
 
-    /* ---------------- Great Hall ---------------- */
-    AddWallTorch(12.08f, 19.5f, 1.95f, 1.0f, 1.08f, 8.2f, warmHall);
-    AddWallTorch(12.08f, 23.5f, 1.95f, 1.0f, 1.08f, 8.2f, warmHall);
-    AddWallTorch(27.92f, 19.5f, 1.95f, 1.0f, 1.08f, 8.2f, warmHall);
-    AddWallTorch(27.92f, 23.5f, 1.95f, 1.0f, 1.08f, 8.2f, warmHall);
-    AddWallTorch(15.5f, 21.06f, 1.9f, 0.95f, 1.0f, 7.8f, warmHall);
-    AddWallTorch(24.5f, 21.06f, 1.9f, 0.95f, 1.0f, 7.8f, warmHall);
-    AddPillar(15.5f, 20.5f, 0.95f, TEX_WALL_STONE_ROUGH, false);
-    AddPillar(24.5f, 20.5f, 0.95f, TEX_WALL_STONE_ROUGH, false);
-    AddPillar(15.5f, 23.5f, 0.95f, TEX_WALL_STONE_ROUGH, false);
-    AddPillar(24.5f, 23.5f, 0.95f, TEX_WALL_STONE_ROUGH, false);
+    /* ======================= Great hall (古堡大厅) ======================= */
+    /* Four stone pillars around the carpet ring. */
+    AddPillar(17.5f, 15.5f, 0.95f, TEX_WALL_DARK, stoneTint);
+    AddPillar(22.5f, 15.5f, 0.95f, TEX_WALL_DARK, stoneTint);
+    AddPillar(17.5f, 20.5f, 0.95f, TEX_WALL_DARK, stoneTint);
+    AddPillar(22.5f, 20.5f, 0.95f, TEX_WALL_DARK, stoneTint);
+    /* Braziers on the four diagonals, clear of the gate and door axes. */
+    AddBrazier(16.5f, 14.5f, 1.12f, 1.18f, 9.8f, warmHall);
+    AddBrazier(23.5f, 14.5f, 1.12f, 1.18f, 9.8f, warmHall);
+    AddBrazier(16.5f, 21.5f, 1.12f, 1.18f, 9.8f, warmHall);
+    AddBrazier(23.5f, 21.5f, 1.12f, 1.18f, 9.8f, warmHall);
+    /* Wall sconces around the round wall. */
+    AddTorchOnWall(16, 12, SIDE_N, 1.98f, 1.0f, 1.08f, 9.2f, warmHall);
+    AddTorchOnWall(23, 12, SIDE_N, 1.98f, 1.0f, 1.08f, 9.2f, warmHall);
+    AddTorchOnWall(14, 15, SIDE_W, 1.95f, 1.0f, 1.05f, 8.6f, warmHall);
+    AddTorchOnWall(14, 20, SIDE_W, 1.95f, 1.0f, 1.05f, 8.6f, warmHall);
+    AddTorchOnWall(25, 15, SIDE_E, 1.95f, 1.0f, 1.05f, 8.6f, warmHall);
+    AddTorchOnWall(25, 20, SIDE_E, 1.95f, 1.0f, 1.05f, 8.6f, warmHall);
+    AddTorchOnWall(17, 23, SIDE_S, 1.95f, 1.0f, 1.05f, 8.6f, warmHall);
+    AddTorchOnWall(22, 23, SIDE_S, 1.95f, 1.0f, 1.05f, 8.6f, warmHall);
+    /* A dais with the third sigil in the south-west of the hall. */
+    AddProp(15.5f, 22.5f, 0.0f, 1.0f, 0.9f, 1.0f, TEX_FLOOR_STEP, false, stoneTint);
+    /* Clutter. */
+    AddCrate(15.5f, 15.5f, 0.0f, 1.05f);
+    AddCrate(15.5f, 15.5f, 1.05f, 0.88f);
+    AddCrate(24.5f, 19.5f, 0.0f, 1.0f);
+    AddBarrel(14.5f, 14.5f, 0.72f, 0.95f);
+    AddBarrel(24.5f, 21.5f, 0.72f, 0.95f);
 
-    /* ---------------- Armory + secret vault ---------------- */
-    AddWallTorch(6.08f, 19.5f, 1.95f, 1.0f, 1.0f, 7.6f, warmHall);
-    AddWallTorch(6.08f, 22.7f, 1.95f, 1.0f, 0.98f, 7.6f, warmHall);
-    AddWallTorch(10.92f, 22.4f, 1.95f, 1.0f, 0.98f, 7.6f, warmHall);
-    AddWallTorch(2.08f, 21.5f, 1.88f, 0.9f, 1.05f, 6.6f, warmHall);
-    AddCrate(7.2f, 18.8f, 0.0f, 1.15f);
-    AddCrate(7.2f, 18.8f, 1.15f, 0.8f);
-    AddCrate(9.5f, 18.8f, 0.0f, 1.0f);
-    AddCrate(10.35f, 22.7f, 0.0f, 0.9f);
-    AddBarrel(10.3f, 21.9f, 0.72f, 0.95f);
-    AddBarrel(6.55f, 22.68f, 0.72f, 0.95f);
+    /* ======================= West corridor (大厅 -> 军械库) ======================= */
+    AddTorchOnWall(11, 18, SIDE_S, 1.92f, 0.9f, 0.9f, 6.8f, warm);
+    AddTorchOnWall(12, 17, SIDE_N, 1.92f, 0.9f, 0.9f, 6.8f, warm);
+    /* ======================= East corridor (大厅 -> 礼拜堂) ======================= */
+    AddTorchOnWall(26, 17, SIDE_N, 1.92f, 0.9f, 0.9f, 6.8f, warm);
+    AddTorchOnWall(27, 18, SIDE_S, 1.92f, 0.9f, 0.9f, 6.8f, warm);
 
-    /* ---------------- Chapel ---------------- */
-    AddWallTorch(29.08f, 17.5f, 2.0f, 1.0f, 1.0f, 8.0f, warmHall);
-    AddWallTorch(29.08f, 23.5f, 2.0f, 1.0f, 1.0f, 8.0f, warmHall);
-    AddWallTorch(37.92f, 17.5f, 2.0f, 1.0f, 1.0f, 8.0f, warmHall);
-    AddWallTorch(37.92f, 23.5f, 2.0f, 1.0f, 1.0f, 8.0f, warmHall);
-    AddBrazier(31.4f, 18.1f, 1.2f, 1.2f, 9.2f, warmHall);
-    AddBrazier(36.6f, 18.1f, 1.2f, 1.2f, 9.2f, warmHall);
-    AddPillar(30.5f, 17.5f, 0.9f, TEX_WALL_DARK, false);
-    AddPillar(36.5f, 17.5f, 0.9f, TEX_WALL_DARK, false);
-    AddPillar(30.5f, 23.5f, 0.9f, TEX_WALL_DARK, false);
-    AddPillar(36.5f, 23.5f, 0.9f, TEX_WALL_DARK, false);
-    AddProp(34.0f, 17.55f, 0.0f, 3.2f, 1.25f, 1.25f, TEX_WALL_STONE_ROUGH, false, (Color){ 205, 195, 180, 255 });
-    /* two pews */
-    AddProp(30.7f, 22.55f, 0.0f, 1.8f, 0.72f, 0.5f, TEX_FLOOR_WOOD_DARK, false, (Color){ 205, 185, 165, 255 });
-    AddProp(36.3f, 22.55f, 0.0f, 1.8f, 0.72f, 0.5f, TEX_FLOOR_WOOD_DARK, false, (Color){ 205, 185, 165, 255 });
-    /* cool moonlight through the stained glass */
-    AddExtraLight(33.0f, 16.6f, 2.8f, (Color){ 120, 150, 255, 255 }, 8.0f, 0.48f);
-    AddExtraLight(37.6f, 20.5f, 2.7f, (Color){ 120, 150, 255, 255 }, 7.0f, 0.34f);
+    /* ======================= West wing: armory (军械库) ======================= */
+    AddTorchOnWall(3, 16, SIDE_W, 1.95f, 1.0f, 1.22f, 9.4f, warmHall);
+    AddTorchOnWall(3, 20, SIDE_W, 1.95f, 1.0f, 1.22f, 9.4f, warmHall);
+    AddTorchOnWall(6, 14, SIDE_N, 1.95f, 1.0f, 1.22f, 9.4f, warmHall);
+    AddTorchOnWall(7, 22, SIDE_S, 1.95f, 1.0f, 1.22f, 9.4f, warmHall);
+    AddTorchOnWall(9, 15, SIDE_E, 1.95f, 1.0f, 1.22f, 9.2f, warmHall);
+    AddTorchOnWall(9, 21, SIDE_E, 1.95f, 1.0f, 1.22f, 9.2f, warmHall);
+    /* Gunsmith bench along the south wall. */
+    AddProp(6.5f, 22.4f, 0.0f, 2.2f, 0.86f, 0.8f, TEX_FLOOR_WOOD_DARK, false, woodTint);
+    /* Plinth that carries the second sigil. */
+    AddProp(4.5f, 21.5f, 0.0f, 1.0f, 0.9f, 1.0f, TEX_FLOOR_STEP, false, stoneTint);
+    /* Crates and drums that hide the SMG rack. */
+    AddCrate(6.5f, 15.5f, 0.0f, 1.1f);
+    AddCrate(6.5f, 15.5f, 1.1f, 0.92f);
+    AddCrate(8.5f, 15.5f, 0.0f, 1.0f);
+    AddBarrel(3.5f, 17.5f, 0.72f, 0.95f);
+    AddBarrel(8.5f, 22.4f, 0.72f, 0.95f);
+    /* ======================= East wing: bell chapel (沉钟礼拜堂) ======================= */
+    AddTorchOnWall(34, 13, SIDE_N, 2.05f, 1.0f, 1.0f, 8.0f, warmHall);
+    AddTorchOnWall(31, 19, SIDE_W, 2.0f, 1.0f, 1.0f, 8.0f, warmHall);
+    AddTorchOnWall(31, 22, SIDE_W, 2.0f, 1.0f, 1.0f, 8.0f, warmHall);
+    AddTorchOnWall(37, 15, SIDE_E, 2.0f, 1.0f, 1.0f, 8.0f, warmHall);
+    AddTorchOnWall(37, 19, SIDE_E, 2.0f, 1.0f, 1.0f, 8.0f, warmHall);
+    AddTorchOnWall(34, 23, SIDE_S, 2.0f, 1.0f, 1.0f, 8.0f, warmHall);
+    AddBrazier(31.5f, 14.5f, 1.1f, 1.15f, 8.8f, warmHall);
+    AddBrazier(37.5f, 14.5f, 1.1f, 1.15f, 8.8f, warmHall);
+    /* Stone altar at the north end with the first sigil. */
+    AddProp(34.5f, 13.85f, 0.0f, 3.0f, 1.15f, 1.2f, TEX_FLOOR_STEP, false, stoneTint);
+    /* Breakable wooden pews flanking the centre aisle. */
+    AddBench(32.5f, 16.5f, 0.62f, 0.72f, 2.1f, pewTint);
+    AddBench(36.5f, 16.5f, 0.62f, 0.72f, 2.1f, pewTint);
+    AddBench(32.5f, 20.5f, 0.62f, 0.72f, 2.1f, pewTint);
+    AddBench(36.5f, 20.5f, 0.62f, 0.72f, 2.1f, pewTint);
+    /* Cold moonlight through the two stained-glass windows. */
+    AddExtraLight(33.5f, 13.3f, 2.7f, coolGlass, 7.6f, 0.52f);
+    AddExtraLight(35.5f, 13.3f, 2.7f, coolGlass, 7.6f, 0.52f);
 
-    /* ---------------- Crypt ---------------- */
-    AddWallTorch(14.5f, 7.08f, 1.95f, 1.0f, 0.92f, 7.2f, warmCrypt);
-    AddWallTorch(17.5f, 7.08f, 1.95f, 1.0f, 0.92f, 7.2f, warmCrypt);
-    AddWallTorch(22.5f, 7.08f, 1.95f, 1.0f, 0.92f, 7.2f, warmCrypt);
-    AddWallTorch(25.5f, 7.08f, 1.95f, 1.0f, 0.92f, 7.2f, warmCrypt);
-    AddWallTorch(11.08f, 11.5f, 1.95f, 1.0f, 0.95f, 7.2f, warmCrypt);
-    AddWallTorch(30.92f, 11.5f, 1.95f, 1.0f, 0.95f, 7.2f, warmCrypt);
-    AddBrazier(18.25f, 9.85f, 1.1f, 1.08f, 8.0f, warmCrypt);
-    AddBrazier(21.75f, 9.85f, 1.1f, 1.08f, 8.0f, warmCrypt);
-    AddPillar(14.5f, 10.5f, 0.9f, TEX_WALL_DARK, false);
-    AddPillar(17.5f, 11.5f, 0.9f, TEX_WALL_DARK, false);
-    AddPillar(23.5f, 11.5f, 0.9f, TEX_WALL_DARK, false);
-    AddPillar(26.5f, 10.5f, 0.9f, TEX_WALL_DARK, false);
-    AddProp(20.0f, 8.65f, 0.0f, 2.9f, 1.12f, 1.2f, TEX_WALL_DARK, false, (Color){ 195, 185, 185, 255 });
-    /* stone sarcophagi */
-    AddProp(13.0f, 12.55f, 0.0f, 2.0f, 0.82f, 0.95f, TEX_WALL_DARK, false, (Color){ 168, 160, 164, 255 });
-    AddProp(27.0f, 12.55f, 0.0f, 2.0f, 0.82f, 0.95f, TEX_WALL_DARK, false, (Color){ 168, 160, 164, 255 });
-    AddExtraLight(18.5f, 7.8f, 2.6f, (Color){ 110, 140, 240, 255 }, 6.5f, 0.30f);
-    AddExtraLight(25.0f, 7.8f, 2.6f, (Color){ 110, 140, 240, 255 }, 6.5f, 0.28f);
+    /* ======================= Stairs to the shrine (圣所石阶) ======================= */
+    AddTorchOnWall(19, 8, SIDE_W, 1.92f, 0.95f, 1.0f, 7.2f, warmCursed);
+    AddTorchOnWall(19, 10, SIDE_W, 1.92f, 0.95f, 1.0f, 7.2f, warmCursed);
+    AddTorchOnWall(20, 9, SIDE_E, 1.92f, 0.95f, 1.0f, 7.2f, warmCursed);
 
-    /* ---------------- Obsidian shrine (exit) ---------------- */
-    AddBrazier(18.35f, 4.75f, 1.05f, 1.15f, 7.4f, warmCursed);
-    AddBrazier(21.65f, 4.75f, 1.05f, 1.15f, 7.4f, warmCursed);
-    AddExtraLight(20.0f, 4.3f, 1.9f, (Color){ 120, 155, 255, 255 }, 7.6f, 1.15f);
+    /* ======================= Obsidian shrine (黑曜圣所) ======================= */
+    AddBrazier(17.5f, 2.5f, 1.08f, 1.45f, 9.8f, warmCursed);
+    AddBrazier(22.5f, 2.5f, 1.08f, 1.45f, 9.8f, warmCursed);
+    AddPillar(16.5f, 3.5f, 0.9f, TEX_WALL_CURSED, darkStoneTint);
+    AddPillar(23.5f, 3.5f, 0.9f, TEX_WALL_CURSED, darkStoneTint);
+    AddTorchOnWall(15, 3, SIDE_W, 1.95f, 0.95f, 1.0f, 7.4f, warmCursed);
+    AddTorchOnWall(24, 3, SIDE_E, 1.95f, 0.95f, 1.0f, 7.4f, warmCursed);
+    AddTorchOnWall(17, 7, SIDE_S, 1.95f, 0.95f, 1.0f, 7.4f, warmCursed);
+    AddTorchOnWall(22, 7, SIDE_S, 1.95f, 0.95f, 1.0f, 7.4f, warmCursed);
+    AddCrate(23.5f, 6.5f, 0.0f, 1.0f);
+    /* The portal itself radiates a cold blue glow. */
+    AddExtraLight(20.0f, 1.7f, 1.9f, (Color){ 132, 165, 255, 255 }, 9.6f, 1.35f);
 }
 
 static void SpawnAllEntities(void)
 {
     /* ------- Pickups ------- */
-    /* Courtyard */
-    Pickup_Spawn(PICKUP_HEALTH_S, 10.4f, 30.7f, 0.0f);
-    Pickup_Spawn(PICKUP_AMMO_BULLETS, 30.2f, 30.6f, 0.0f);
-    /* Great Hall */
-    Pickup_Spawn(PICKUP_AMMO_BULLETS, 13.3f, 22.9f, 0.0f);
-    Pickup_Spawn(PICKUP_HEALTH_S, 26.6f, 21.2f, 0.0f);
-    Pickup_Spawn(PICKUP_AMMO_SHELLS, 17.0f, 18.8f, 0.0f);
-    /* Armory */
-    Pickup_Spawn(PICKUP_WEAPON_SHOTGUN, 9.1f, 21.0f, 0.0f);
-    Pickup_Spawn(PICKUP_SIGIL, 7.2f, 18.85f, 1.95f);
-    Pickup_Spawn(PICKUP_AMMO_BULLETS, 8.7f, 22.8f, 0.0f);
-    Pickup_Spawn(PICKUP_AMMO_SHELLS, 9.85f, 22.15f, 0.0f);
-    Pickup_Spawn(PICKUP_HEALTH_S, 6.55f, 19.6f, 0.0f);
-    /* Secret vault */
-    Pickup_Spawn(PICKUP_WEAPON_SMG, 3.2f, 21.2f, 0.0f);
-    Pickup_Spawn(PICKUP_ARMOR, 2.65f, 21.9f, 0.0f);
-    Pickup_Spawn(PICKUP_HEALTH_L, 3.6f, 20.35f, 0.0f);
-    Pickup_Spawn(PICKUP_AMMO_SMG, 2.65f, 20.35f, 0.0f);
-    /* Chapel */
-    Pickup_Spawn(PICKUP_HEALTH_S, 29.65f, 23.95f, 0.0f);
-    Pickup_Spawn(PICKUP_ARMOR, 37.35f, 16.75f, 0.0f);
-    Pickup_Spawn(PICKUP_AMMO_SHELLS, 29.6f, 18.1f, 0.0f);
-    Pickup_Spawn(PICKUP_SIGIL, 34.0f, 18.7f, 0.92f);
-    /* Crypt */
-    Pickup_Spawn(PICKUP_HEALTH_S, 11.9f, 8.9f, 0.0f);
-    Pickup_Spawn(PICKUP_AMMO_SHELLS, 12.0f, 11.7f, 0.0f);
-    Pickup_Spawn(PICKUP_AMMO_SMG, 29.7f, 9.1f, 0.0f);
-    Pickup_Spawn(PICKUP_ARMOR, 29.7f, 12.0f, 0.0f);
-    Pickup_Spawn(PICKUP_AMMO_BULLETS, 18.3f, 12.9f, 0.0f);
-    Pickup_Spawn(PICKUP_HEALTH_L, 21.6f, 12.9f, 0.0f);
-    Pickup_Spawn(PICKUP_SIGIL, 20.0f, 10.15f, 0.92f);
+    /* Great hall */
+    Pickup_Spawn(PICKUP_SIGIL, 15.5f, 22.5f, 0.9f);
+    Pickup_Spawn(PICKUP_AMMO_BULLETS, 18.5f, 15.5f, 0.0f);
+    Pickup_Spawn(PICKUP_HEALTH_S, 24.5f, 17.5f, 0.0f);
+    Pickup_Spawn(PICKUP_AMMO_SHELLS, 19.5f, 22.5f, 0.0f);
+    /* Armory (west wing): the SMG rack */
+    Pickup_Spawn(PICKUP_WEAPON_SMG, 4.5f, 19.5f, 0.0f);
+    Pickup_Spawn(PICKUP_AMMO_SMG, 3.5f, 20.5f, 0.0f);
+    Pickup_Spawn(PICKUP_ARMOR, 3.5f, 15.5f, 0.0f);
+    Pickup_Spawn(PICKUP_HEALTH_S, 8.5f, 14.5f, 0.0f);
+    Pickup_Spawn(PICKUP_AMMO_BULLETS, 8.5f, 19.5f, 0.0f);
+    Pickup_Spawn(PICKUP_SIGIL, 4.5f, 21.5f, 0.9f);
+    /* Chapel (east wing): the shotgun and the altar sigil */
+    Pickup_Spawn(PICKUP_WEAPON_SHOTGUN, 34.5f, 15.5f, 0.0f);
+    Pickup_Spawn(PICKUP_SIGIL, 34.5f, 13.9f, 1.15f);
+    Pickup_Spawn(PICKUP_AMMO_SHELLS, 33.5f, 22.5f, 0.0f);
+    Pickup_Spawn(PICKUP_HEALTH_S, 31.5f, 21.5f, 0.0f);
+    Pickup_Spawn(PICKUP_ARMOR, 36.5f, 14.5f, 0.0f);
+    Pickup_Spawn(PICKUP_HEALTH_L, 37.5f, 22.5f, 0.0f);
+    /* Obsidian shrine (behind the sealed gate) */
+    Pickup_Spawn(PICKUP_HEALTH_L, 19.5f, 2.5f, 0.0f);
+    Pickup_Spawn(PICKUP_ARMOR, 20.5f, 6.5f, 0.0f);
+    Pickup_Spawn(PICKUP_AMMO_SMG, 16.5f, 1.5f, 0.0f);
 
     /* ------- Enemies ------- */
-    /* Courtyard */
-    Enemy_Spawn(ENEMY_GUARD, 20.0f, 28.6f, 180.0f);
-    Enemy_Spawn(ENEMY_GUARD, 12.6f, 29.1f, 95.0f);
-    Enemy_Spawn(ENEMY_GUARD, 26.9f, 27.9f, 250.0f);
-    /* Great Hall */
-    Enemy_Spawn(ENEMY_GUARD, 17.8f, 22.1f, 180.0f);
-    Enemy_Spawn(ENEMY_GUARD, 20.0f, 19.3f, 180.0f);
-    Enemy_Spawn(ENEMY_ELITE, 23.4f, 21.0f, 200.0f);
+    /* Great hall */
+    Enemy_Spawn(ENEMY_GUARD, 18.5f, 21.5f, 200.0f);
+    Enemy_Spawn(ENEMY_GUARD, 22.5f, 19.5f, 270.0f);
+    Enemy_Spawn(ENEMY_GUARD, 19.5f, 16.5f, 90.0f);
+    Enemy_Spawn(ENEMY_GUARD, 17.5f, 13.5f, 180.0f);
+    Enemy_Spawn(ENEMY_ELITE, 23.5f, 15.5f, 200.0f);
     /* Armory */
-    Enemy_Spawn(ENEMY_GUARD, 8.2f, 20.9f, 100.0f);
-    Enemy_Spawn(ENEMY_GUARD, 9.2f, 22.0f, 250.0f);
+    Enemy_Spawn(ENEMY_GUARD, 7.5f, 19.5f, 270.0f);
+    Enemy_Spawn(ENEMY_GUARD, 5.5f, 16.5f, 135.0f);
     /* Chapel */
-    Enemy_Spawn(ENEMY_INQUISITOR, 34.0f, 20.0f, 180.0f);
-    Enemy_Spawn(ENEMY_GUARD, 31.2f, 19.8f, 150.0f);
-    Enemy_Spawn(ENEMY_GUARD, 36.8f, 19.8f, 210.0f);
-    Enemy_Spawn(ENEMY_ELITE, 32.0f, 23.8f, 20.0f);
-    /* Crypt */
-    Enemy_Spawn(ENEMY_ELITE, 16.3f, 9.2f, 160.0f);
-    Enemy_Spawn(ENEMY_ELITE, 24.0f, 9.3f, 200.0f);
-    Enemy_Spawn(ENEMY_GUARD, 19.3f, 11.2f, 180.0f);
-    Enemy_Spawn(ENEMY_GUARD, 19.8f, 12.9f, 180.0f);
-    Enemy_Spawn(ENEMY_GUARD, 27.6f, 11.0f, 270.0f);
+    Enemy_Spawn(ENEMY_ELITE, 33.5f, 16.5f, 170.0f);
+    Enemy_Spawn(ENEMY_ELITE, 35.5f, 21.5f, 200.0f);
+    Enemy_Spawn(ENEMY_GUARD, 33.5f, 18.5f, 180.0f);
+    Enemy_Spawn(ENEMY_GUARD, 35.5f, 22.5f, 240.0f);
+    /* Obsidian shrine */
+    Enemy_Spawn(ENEMY_INQUISITOR, 19.5f, 4.5f, 180.0f);
+    Enemy_Spawn(ENEMY_ELITE, 17.5f, 5.5f, 130.0f);
+    Enemy_Spawn(ENEMY_ELITE, 22.5f, 5.5f, 230.0f);
+}
+
+/* Called by world.c the instant a breakable prop shatters: drop supplies. */
+void Level_OnPropDestroyed(const Prop *p, Vector3 at)
+{
+    (void)at;
+    if (!p || p->loot == LOOT_NONE) return;
+    int r = rand() % 100;
+    Vector3 pos = { p->pos.x, 0.0f, p->pos.z };
+    if (p->loot == LOOT_CRATE) {
+        if (r < 28) Pickup_SpawnWorld(PICKUP_AMMO_BULLETS, pos);
+        else if (r < 46) Pickup_SpawnWorld(PICKUP_HEALTH_S, pos);
+        else if (r < 62) Pickup_SpawnWorld(g_player.owned[1] ? PICKUP_AMMO_SHELLS : PICKUP_AMMO_BULLETS, pos);
+        else if (r < 78) Pickup_SpawnWorld(g_player.owned[2] ? PICKUP_AMMO_SMG : PICKUP_HEALTH_S, pos);
+        else if (r < 91) Pickup_SpawnWorld(PICKUP_ARMOR, pos);
+        else Pickup_SpawnWorld(PICKUP_HEALTH_L, pos);
+    } else if (p->loot == LOOT_BARREL) {
+        if (r < 42) Pickup_SpawnWorld(PICKUP_AMMO_BULLETS, pos);
+        else if (r < 72) Pickup_SpawnWorld(PICKUP_HEALTH_S, pos);
+        else Pickup_SpawnWorld(PICKUP_ARMOR, pos);
+    } else if (p->loot == LOOT_BENCH) {
+        Pickup_SpawnWorld(r < 55 ? PICKUP_ARMOR : PICKUP_HEALTH_L, pos);
+    }
 }
 
 void Level_ResetDynamic(void)

@@ -78,6 +78,7 @@ typedef enum WorldTexId {
     TEX_FLOOR_TILE,
     TEX_FLOOR_CRYPT,
     TEX_FLOOR_CARPET,
+    TEX_FLOOR_STEP,
     TEX_CEIL_WOOD,
     TEX_CEIL_STONE,
     TEX_CRATE,
@@ -125,10 +126,18 @@ typedef enum SfxId {
     SFX_ENEMY_DEATH,
     SFX_INQ_ALERT,
     SFX_PLAYER_HURT,
-    SFX_STEP1,
-    SFX_STEP2,
-    SFX_STEP3,
-    SFX_STEP4,
+    SFX_STEP_STONE1,
+    SFX_STEP_STONE2,
+    SFX_STEP_STONE3,
+    SFX_STEP_STONE4,
+    SFX_STEP_WOOD1,
+    SFX_STEP_WOOD2,
+    SFX_STEP_WOOD3,
+    SFX_STEP_WOOD4,
+    SFX_STEP_CARPET1,
+    SFX_STEP_CARPET2,
+    SFX_STEP_CARPET3,
+    SFX_STEP_CARPET4,
     SFX_RELOAD,
     SFX_SWITCH,
     SFX_PICK_HEALTH,
@@ -145,6 +154,8 @@ typedef enum SfxId {
     SFX_IMPACT_WOOD,
     SFX_IMPACT_KILL,
     SFX_SHELL,
+    SFX_CRATE_BREAK,
+    SFX_BARREL_BREAK,
     SFX_COUNT
 } SfxId;
 
@@ -202,13 +213,21 @@ typedef struct Torch {
     float seed;
 } Torch;
 
+/* Prop surface materials (bullet impacts, debris and destruction audio). */
+enum { PROP_MAT_STONE = 0, PROP_MAT_WOOD, PROP_MAT_METAL };
+
 typedef struct Prop {
-    Vector3 pos;      /* center XZ, bottom Y */
+    Vector3 pos;      /* center XZ, bottom Y (world meters, always resting on its support) */
     Vector3 size;     /* full extents */
     int tex;
     bool solid;
     bool round;
     Color tint;
+    float hp;         /* remaining hit points: >0 breakable, 0 destroyed, <0 indestructible */
+    float maxHp;
+    unsigned char mat;   /* PROP_MAT_* */
+    int loot;            /* loot table id consumed by Level_OnPropDestroyed (0 = none) */
+    float shake;         /* short hit-wobble timer (purely visual) */
 } Prop;
 
 typedef struct Pickup {
@@ -494,6 +513,7 @@ extern Music g_musicAmbient;
 extern Music g_musicOrgan;
 extern Shader g_worldShader;
 extern Shader g_spriteShader;
+extern Shader g_propShader;
 extern Shader g_postShader;
 extern RenderTexture2D g_target;
 extern Camera3D g_renderCam;
@@ -506,6 +526,7 @@ extern int g_locFogDensity;
 extern int g_locTint;
 extern int g_locUvRect;
 extern int g_locAlphaCut;
+extern int g_propLocFogColor, g_propLocFogStart, g_propLocFogEnd, g_propLocFogDensity, g_propLocTint, g_propLocSize, g_propLocLocal;
 extern int g_sprLocFogColor, g_sprLocFogStart, g_sprLocFogEnd, g_sprLocFogDensity;
 extern int g_sprLocTint, g_sprLocUvRect, g_sprLocAlphaCut;
 extern int g_postTime, g_postDamage, g_postLowHealth, g_postMuzzle;
@@ -542,6 +563,9 @@ void World_RebuildNav(void);
 void World_RebuildVisuals(void);
 void World_OpenArea(int cx, int cy);
 float World_Raycast(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal);
+float World_RaycastEx(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal, int *outProp);
+void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir);
+void World_PruneProps(float dt);
 float World_RaycastWalls(Vector3 origin, Vector3 dir, float maxDist, bool *outHit);
 bool World_HasLOS(Vector3 a, Vector3 b);
 void World_DrawBatches(void);
@@ -568,6 +592,7 @@ void FX_SpawnImpact(Vector3 pos, Vector3 normal, bool wood, bool metal);
 void FX_SpawnImpactSmoke(Vector3 pos, Vector3 normal, bool wood);
 void FX_SpawnGore(Vector3 pos, Vector3 dir, int count, bool head, bool killed);
 void FX_SpawnGoreSplat(Vector3 pos, Vector3 dir, float size, bool head, bool killed);
+void FX_SpawnDebris(Vector3 pos, Vector3 dir, int material, int count, bool heavy);
 void FX_UpdateMarks(float dt);
 void Impacts_Reset(void);
 
@@ -597,6 +622,7 @@ Texture2D Enemy_GetTexture(EnemyType type);
 /* ------------------------------------------------------------------------- */
 void Level_ResetDynamic(void);
 void Level_ReloadLayoutAndSpawn(void);
+void Level_OnPropDestroyed(const Prop *p, Vector3 at);
 Vector3 Level_CellPos(float cx, float cz);
 float Level_CellX(float cx);
 float Level_CellZ(float cz);

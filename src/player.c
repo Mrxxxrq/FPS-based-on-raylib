@@ -234,7 +234,7 @@ bool Player_Pickup(PickupKind kind)
             FX_Message(msg, (Color){ 190, 160, 255, 255 }, 3.0f);
             Assets_PlaySfx(SFX_PICK_SIGIL, 0.85f);
             if (p->sigils == 3) {
-                FX_Message("三枚圣印已集齐——去地下墓穴最北端开启铁闸！", (Color){ 255, 214, 130, 255 }, 4.0f);
+                FX_Message("三枚圣印已集齐——沿大厅北侧石阶而上，开启铁闸！", (Color){ 255, 214, 130, 255 }, 4.0f);
             }
             break;
         default:
@@ -267,7 +267,8 @@ static void ResolveFiring(const WeaponDef *d, int w, Vector3 eye, Vector3 dir, V
 {
     bool rayHit = false, wall = false;
     Vector3 n = { 0.0f, 0.0f, 0.0f };
-    float tw = World_Raycast(eye, dir, d->range, &rayHit, &wall, &n);
+    int propIdx = -1;
+    float tw = World_RaycastEx(eye, dir, d->range, &rayHit, &wall, &n, &propIdx);
     float edist = 0.0f;
     bool head = false;
     Vector3 ep = { 0.0f, 0.0f, 0.0f };
@@ -309,10 +310,21 @@ static void ResolveFiring(const WeaponDef *d, int w, Vector3 eye, Vector3 dir, V
         Vector3 nrm = n;
         if (nrm.x == 0.0f && nrm.y == 0.0f && nrm.z == 0.0f) nrm = Vector3Negate(dir);
         bool floorHit = nrm.y > 0.25f;
-        FX_SpawnSparks(hit, nrm, d->pellets > 1 ? 8 : 5, (Color){255,190,96,255}, false);
-        FX_SpawnImpact(hit, nrm, floorHit, false);
-        FX_SpawnImpactSmoke(hit, nrm, floorHit);
-        if (d->pellets == 1 || rightAlign > 0.04f) FX_AddTracer(muzzle, hit, (Color){251,208,143,255}, 0.055f);
+        if (propIdx >= 0 && propIdx < g_propCount && g_props[propIdx].hp > 0.0f) {
+            /* Destructible prop (crate / barrel / pew): chips fly, the shot
+             * leaves a mark and eats into the prop's hit points. */
+            bool metal = g_props[propIdx].mat == PROP_MAT_METAL;
+            FX_SpawnSparks(hit, nrm, d->pellets > 1 ? 4 : 3, (Color){ 255, 190, 96, 255 }, false);
+            FX_SpawnDebris(hit, nrm, metal ? PROP_MAT_METAL : PROP_MAT_WOOD, d->pellets > 1 ? 4 : 3, false);
+            FX_SpawnImpact(hit, nrm, !metal, metal);
+            if (d->pellets == 1 || rightAlign > 0.04f) FX_AddTracer(muzzle, hit, (Color){ 251, 208, 143, 255 }, 0.055f);
+            World_DamageProp(propIdx, d->damage, hit, dir);
+        } else {
+            FX_SpawnSparks(hit, nrm, d->pellets > 1 ? 8 : 5, (Color){ 255, 190, 96, 255 }, false);
+            FX_SpawnImpact(hit, nrm, floorHit, false);
+            FX_SpawnImpactSmoke(hit, nrm, floorHit);
+            if (d->pellets == 1 || rightAlign > 0.04f) FX_AddTracer(muzzle, hit, (Color){ 251, 208, 143, 255 }, 0.055f);
+        }
     } else if (d->pellets == 1) {
         Vector3 farPoint = Vector3Add(eye, Vector3Scale(dir, d->range * 0.8f));
         FX_AddTracer(muzzle, farPoint, (Color){237,195,128,255}, 0.045f);
@@ -350,9 +362,8 @@ static void FireWeapon(void)
     p->shot.muzzleSize = w == 1 ? 1.65f : (w == 0 ? 1.0f : 0.78f);
     p->shot.aimSpread = d->pellets > 1 ? 1.0f : 0.38f;
     int zoneX = (int)floorf(p->pos.x / CELL), zoneZ = (int)floorf(p->pos.z / CELL);
-    bool timberHall = (zoneX >= 14 && zoneX <= 26 && zoneZ >= 13 && zoneZ <= 23);
-    bool stoneWing = zoneZ < 14 || zoneX < 12 || zoneX > 28;
-    int noiseKind = (stoneWing || timberHall) ? 0 : 1;
+    char under = World_Cell(zoneX, zoneZ);
+    int noiseKind = (under == '_' || under == 'w') ? 1 : 0;
     Assets_PlaySfxPitch(w == 1 ? SFX_SHOTGUN : (w == 2 ? SFX_SMG : SFX_PISTOL), w == 1 ? 1.0f : (w == 2 ? 0.60f : 0.87f), RandF(0.965f, 1.035f));
     Assets_PlaySfxPitch((noiseKind == 0) ? SFX_IMPACT_STONE : SFX_IMPACT_WOOD, w == 1 ? 0.44f : 0.29f, RandF(0.93f, 1.06f));
     p->kickVelPitch += d->recoilPitch * DEG2RAD * 17.0f;
@@ -560,6 +571,16 @@ const char *Player_CurrentInteractPrompt(void)
     return g_player.interactPrompt;
 }
 
+/* Footsteps are surface-aware: plank floors, the red carpet and bare stone
+ * each have their own four-shot CC0 set (see audio/SOURCES.md). */
+static SfxId StepSoundAt(const Player *p, int variant)
+{
+    char c = World_Cell((int)floorf(p->pos.x / CELL), (int)floorf(p->pos.z / CELL));
+    if (c == '_' || c == 'w') return (SfxId)(SFX_STEP_WOOD1 + (variant & 3));
+    if (c == 'r') return (SfxId)(SFX_STEP_CARPET1 + (variant & 3));
+    return (SfxId)(SFX_STEP_STONE1 + (variant & 3));
+}
+
 /* ------------------------------------------------------------------------- */
 /* Per-frame update                                                          */
 /* ------------------------------------------------------------------------- */
@@ -650,14 +671,14 @@ void Player_Update(float dt)
     if (p->onGround && IsKeyPressed(KEY_SPACE) && !p->crouch) {
         p->vy = 5.3f;
         p->onGround = false;
-        Assets_PlaySfxPitch((SfxId)(SFX_STEP1 + (rand() % 4)), 0.45f, 0.8f);
+        Assets_PlaySfxPitch(StepSoundAt(p, rand() % 4), 0.42f, 0.84f);
     }
     p->vy -= 15.0f * dt;
     p->pos.y += p->vy * dt;
     if (p->pos.y <= 0.0f) {
         if (!p->onGround) {
             p->landKick = ClampF(fabsf(p->vy) * 0.022f, 0.03f, 0.20f) + 0.04f;
-            Assets_PlaySfx(SFX_STEP1, 0.5f);
+            Assets_PlaySfxPitch(StepSoundAt(p, rand() % 4), 0.55f, 0.84f);
         }
         p->pos.y = 0.0f;
         p->vy = 0.0f;
@@ -670,8 +691,11 @@ void Player_Update(float dt)
         p->stepTimer -= dt * (hs / 3.5f);
         if (p->stepTimer <= 0.0f) {
             p->stepTimer = 0.48f;
-            SfxId st = (SfxId)(SFX_STEP1 + (rand() % 4));
-            Assets_PlaySfxPitch(st, p->crouch ? 0.20f : (sprint ? 0.50f : 0.36f), RandF(0.9f, 1.1f));
+            SfxId st = StepSoundAt(p, rand() % 4);
+            bool soft = (st >= SFX_STEP_CARPET1 && st <= SFX_STEP_CARPET4);
+            float vol = p->crouch ? 0.22f : (sprint ? 0.56f : 0.42f);
+            if (soft) vol *= 0.78f;
+            Assets_PlaySfxPitch(st, vol, RandF(0.93f, 1.07f));
             if (sprint) Enemy_AlertNoise(p->pos, 6.5f);
         }
         p->bobPhase += dt * hs * 1.9f;
@@ -730,7 +754,7 @@ void Player_Update(float dt)
 
     /* ---- victory: step into the shrine portal ---- */
     if (g_game.state == STATE_PLAYING) {
-        float px = 20.0f * CELL, pz = 4.40f * CELL;
+        float px = 20.0f * CELL, pz = 1.95f * CELL;
         float dx = p->pos.x - px, dz = p->pos.z - pz;
         if (dx * dx + dz * dz < 1.05f * 1.05f) {
             Game_SetState(STATE_VICTORY);

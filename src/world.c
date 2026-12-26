@@ -27,6 +27,7 @@ typedef struct Batch {
 static Batch s_batches[MAX_WORLD_BATCHES];
 static int s_batchCount = 0;
 static Material s_mat[TEX_COUNT];
+static Material s_propMat[TEX_COUNT];
 static bool s_matInit = false;
 static Mesh s_barrelMesh;
 static bool s_barrelInit = false;
@@ -47,7 +48,7 @@ char World_Cell(int cx, int cy)
 
 bool World_IsFloorChar(char c)
 {
-    return c == '.' || c == ',' || c == '_' || c == 'w' || c == ';' || c == ':' || c == 'r';
+    return c == '.' || c == ',' || c == '_' || c == 'w' || c == ';' || c == ':' || c == 'r' || c == '=';
 }
 
 bool World_IsWallChar(char c)
@@ -58,7 +59,8 @@ bool World_IsWallChar(char c)
 bool World_IsOutdoorCell(int cx, int cy)
 {
     char c = World_Cell(cx, cy);
-    return c == '.' || c == ',';
+    /* Only '.' is open to the night sky; ',' is the roofed cobbled great hall. */
+    return c == '.';
 }
 
 bool World_CellBlocks(int cx, int cy)
@@ -83,6 +85,7 @@ int World_FloorTexChar(char c)
         case ';': return TEX_FLOOR_TILE;
         case ':': return TEX_FLOOR_CRYPT;
         case 'r': return TEX_FLOOR_CARPET;
+        case '=': return TEX_FLOOR_STEP;
         default: return TEX_FLOOR_COBBLE;
     }
 }
@@ -116,7 +119,7 @@ static char ChooseDoorFloor(int cx, int cy)
     for (int i = 0; i < 4; i++) {
         int nx = cx + dx[i], ny = cy + dz[i];
         char c = World_Cell(nx, ny);
-        if (c == '_' || c == 'w' || c == ';' || c == ':' || c == 'r') {
+        if (c == '_' || c == 'w' || c == ';' || c == ':' || c == 'r' || c == '=') {
             /* doors into the courtyard should use flagstone if both sides are doors */
             return c;
         }
@@ -179,7 +182,7 @@ void World_RebuildNav(void)
                 float pz = (y + 0.5f) * CELL;
                 for (int i = 0; i < g_propCount && !blocked; i++) {
                     const Prop *p = &g_props[i];
-                    if (!p->solid) continue;
+                    if (!p->solid || p->hp == 0.0f) continue;
                     if (p->round) {
                         float rr = p->size.x * 0.5f + 0.22f;
                         float dx = px - p->pos.x, dz = pz - p->pos.z;
@@ -215,7 +218,7 @@ bool World_BlockedAt(float x, float z, float radius)
     }
     for (int i = 0; i < g_propCount; i++) {
         const Prop *p = &g_props[i];
-        if (!p->solid) continue;
+        if (!p->solid || p->hp == 0.0f) continue;
         if (p->round) {
             float rr = p->size.x * 0.5f + radius;
             float dx = x - p->pos.x, dz = z - p->pos.z;
@@ -290,13 +293,15 @@ void World_OpenArea(int cx, int cy)
 /* Ray casting                                                               */
 /* ------------------------------------------------------------------------- */
 /* Ray vs. solid props (crates, pillars, pews, barrels...) so that props block
- * bullets and line-of-sight just like walls do. */
-static float RaycastProps(Vector3 o, Vector3 d, float maxDist)
+ * bullets and line-of-sight just like walls do.  outIndex receives the prop
+ * that was hit (-1 when the ray only ran out to maxDist). */
+static float RaycastProps(Vector3 o, Vector3 d, float maxDist, int *outIndex)
 {
     float best = maxDist;
+    int bestIdx = -1;
     for (int i = 0; i < g_propCount; i++) {
         const Prop *p = &g_props[i];
-        if (!p->solid) continue;
+        if (!p->solid || p->hp == 0.0f) continue;
         if (p->round) {
             float r = p->size.x * 0.5f;
             float ox = o.x - p->pos.x, oz = o.z - p->pos.z;
@@ -311,7 +316,7 @@ static float RaycastProps(Vector3 o, Vector3 d, float maxDist)
             if (t < 0.0f) t = (-b + s) / (2.0f * a);
             if (t <= 0.02f || t >= best) continue;
             float y = o.y + d.y * t;
-            if (y >= p->pos.y && y <= p->pos.y + p->size.y) best = t;
+            if (y >= p->pos.y && y <= p->pos.y + p->size.y) { best = t; bestIdx = i; }
         } else {
             float minx = p->pos.x - p->size.x * 0.5f, maxx = p->pos.x + p->size.x * 0.5f;
             float miny = p->pos.y, maxy = p->pos.y + p->size.y;
@@ -334,9 +339,10 @@ static float RaycastProps(Vector3 o, Vector3 d, float maxDist)
                     if (tmin > tmax) ok = false;
                 }
             }
-            if (ok && tmin > 0.02f && tmin < best) best = tmin;
+            if (ok && tmin > 0.02f && tmin < best) { best = tmin; bestIdx = i; }
         }
     }
+    if (outIndex) *outIndex = bestIdx;
     return best;
 }
 
@@ -372,20 +378,30 @@ static float RaycastGridWalls(Vector3 o, Vector3 d, float maxDist)
     return maxDist;
 }
 
-float World_RaycastWalls(Vector3 o, Vector3 d, float maxDist, bool *outHit)
+static float RaycastWallsEx(Vector3 o, Vector3 d, float maxDist, bool *outHit, bool *outProp, int *outPropIndex)
 {
     float tw = RaycastGridWalls(o, d, maxDist);
-    float tp = RaycastProps(o, d, tw);
-    float t = tp < tw ? tp : tw;
+    int pi = -1;
+    float tp = RaycastProps(o, d, tw, &pi);
+    bool propHit = tp < tw;
+    float t = propHit ? tp : tw;
     bool hit = t < maxDist;
     if (outHit) *outHit = hit;
+    if (outProp) *outProp = propHit;
+    if (outPropIndex) *outPropIndex = propHit ? pi : -1;
     return hit ? t : maxDist;
 }
 
-float World_Raycast(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal)
+float World_RaycastWalls(Vector3 o, Vector3 d, float maxDist, bool *outHit)
 {
-    bool wallHit = false;
-    float best = World_RaycastWalls(origin, dir, maxDist, &wallHit);
+    return RaycastWallsEx(o, d, maxDist, outHit, NULL, NULL);
+}
+
+float World_RaycastEx(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal, int *outProp)
+{
+    bool wallHit = false, propHit = false;
+    int propIdx = -1;
+    float best = RaycastWallsEx(origin, dir, maxDist, &wallHit, &propHit, &propIdx);
     bool hit = wallHit;
     bool isWall = wallHit;
     Vector3 n = { 0.0f, 0.0f, 0.0f };
@@ -394,17 +410,77 @@ float World_Raycast(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bo
 
     if (dir.y < -1e-5f) {
         float tf = (0.0f - origin.y) / dir.y;
-        if (tf > 0.0f && tf < best) { best = tf; hit = true; isWall = false; n = (Vector3){ 0, 1, 0 }; }
+        if (tf > 0.0f && tf < best) { best = tf; hit = true; isWall = false; n = (Vector3){ 0, 1, 0 }; propHit = false; }
     }
     int ocx = (int)floorf(origin.x / CELL), ocy = (int)floorf(origin.z / CELL);
     if (dir.y > 1e-5f && World_InBounds(ocx, ocy) && World_IsFloorChar(g_map[ocy][ocx]) && !World_IsOutdoorCell(ocx, ocy)) {
         float tc = (WALL_HEIGHT - origin.y) / dir.y;
-        if (tc > 0.0f && tc < best) { best = tc; hit = true; isWall = false; n = (Vector3){ 0, -1, 0 }; }
+        if (tc > 0.0f && tc < best) { best = tc; hit = true; isWall = false; n = (Vector3){ 0, -1, 0 }; propHit = false; }
     }
     if (outHit) *outHit = hit;
     if (outWall) *outWall = isWall;
     if (outNormal) *outNormal = n;
+    if (outProp) *outProp = (propHit && isWall) ? propIdx : -1;
     return best;
+}
+
+float World_Raycast(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal)
+{
+    return World_RaycastEx(origin, dir, maxDist, outHit, outWall, outNormal, NULL);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Destructible props                                                        */
+/* ------------------------------------------------------------------------- */
+void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir)
+{
+    if (idx < 0 || idx >= g_propCount) return;
+    Prop *p = &g_props[idx];
+    if (p->hp <= 0.0f) return;
+    p->hp -= dmg;
+    p->shake = 0.16f;
+    if (p->hp > 0.0f) return;
+
+    /* Shattered: mark dead immediately (bullets/gore continue through it),
+     * throw debris and hand the drop to level.c.  Compaction happens in
+     * World_PruneProps at the end of the frame. */
+    p->hp = 0.0f;
+    /* Anything stacked on top of the shattered prop drops straight down onto
+     * whatever supported it, so crates never stay hovering in mid-air. */
+    for (int i = 0; i < g_propCount; i++) {
+        Prop *q = &g_props[i];
+        if (q == p || q->hp <= 0.0f) continue;
+        if (fabsf(q->pos.x - p->pos.x) > p->size.x * 0.5f + 0.2f) continue;
+        if (fabsf(q->pos.z - p->pos.z) > p->size.z * 0.5f + 0.2f) continue;
+        if (fabsf(q->pos.y - (p->pos.y + p->size.y)) < 0.22f) q->pos.y = p->pos.y;
+    }
+    Vector3 centre = { p->pos.x, p->pos.y + p->size.y * 0.5f, p->pos.z };
+    bool metal = (p->mat == PROP_MAT_METAL);
+    int pieces = 12 + (int)(p->size.x * p->size.y * p->size.z * 12.0f);
+    if (pieces > 28) pieces = 28;
+    FX_SpawnDebris(hitPos, dir, p->mat, pieces, true);
+    FX_SpawnDust(centre, metal ? 6 : 12, metal ? (Color){ 150, 150, 158, 120 } : (Color){ 170, 142, 106, 140 });
+    float pitch = 0.92f + 0.16f * ((float)rand() / (float)RAND_MAX);
+    Assets_PlaySfxPitch(p->loot == 3 ? SFX_BARREL_BREAK : SFX_CRATE_BREAK, 0.9f, pitch);
+    Level_OnPropDestroyed(p, centre);
+}
+
+void World_PruneProps(float dt)
+{
+    bool removed = false;
+    for (int i = 0; i < g_propCount; ) {
+        if (g_props[i].hp == 0.0f) {
+            g_props[i] = g_props[--g_propCount];
+            removed = true;
+        } else {
+            if (g_props[i].shake > 0.0f) {
+                g_props[i].shake -= dt;
+                if (g_props[i].shake < 0.0f) g_props[i].shake = 0.0f;
+            }
+            i++;
+        }
+    }
+    if (removed) World_RebuildNav();
 }
 
 bool World_HasLOS(Vector3 a, Vector3 b)
@@ -425,9 +501,11 @@ static inline float Clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f
 
 Color World_LightAt(Vector3 p, bool outdoor)
 {
-    float r = outdoor ? 0.335f : 0.135f;
-    float g = outdoor ? 0.385f : 0.135f;
-    float b = outdoor ? 0.565f : 0.215f;
+    /* Cool night ambient for the open sky, dim slate ambient for roofed rooms
+     * (everything indoors is meant to be carried by torches and braziers). */
+    float r = outdoor ? 0.335f : 0.205f;
+    float g = outdoor ? 0.385f : 0.208f;
+    float b = outdoor ? 0.565f : 0.285f;
 
     for (int i = 0; i < g_torchCount; i++) {
         const StaticLight *L = &g_torches[i].light;
@@ -490,7 +568,7 @@ static void AddFloorCell(int cx, int cy, char ch, bool ceilingToo)
 {
     float x0 = cx * CELL, x1 = (cx + 1) * CELL;
     float z0 = cy * CELL, z1 = (cy + 1) * CELL;
-    bool outdoor = (ch == '.' || ch == ',');
+    bool outdoor = World_IsOutdoorCell(cx, cy);
     int ftex = World_FloorTexChar(ch);
     Batch *fb = GetBatch(ftex);
     /* counter-clockwise seen from above so the floor is front-facing */
@@ -600,6 +678,10 @@ void World_RebuildVisuals(void)
             s_mat[i].shader = g_worldShader;
             s_mat[i].maps[MATERIAL_MAP_DIFFUSE].texture = g_texWorld[i];
             s_mat[i].maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+            s_propMat[i] = LoadMaterialDefault();
+            s_propMat[i].shader = g_propShader;
+            s_propMat[i].maps[MATERIAL_MAP_DIFFUSE].texture = g_texWorld[i];
+            s_propMat[i].maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
         }
         s_matInit = true;
     }
@@ -643,51 +725,55 @@ void World_DrawProps(void)
 {
     for (int i = 0; i < g_propCount; i++) {
         const Prop *p = &g_props[i];
+        if (p->hp == 0.0f) continue;
         int tex = p->tex;
         if (tex < 0 || tex >= TEX_COUNT) continue;
+        float jit = p->shake > 0.0f ? sinf(p->shake * 160.0f) * p->shake * 0.12f : 0.0f;
         Matrix mat = MatrixMultiply(MatrixScale(p->size.x, p->size.y, p->size.z),
-                                    MatrixTranslate(p->pos.x, p->pos.y + p->size.y * 0.5f, p->pos.z));
+                                    MatrixTranslate(p->pos.x + jit, p->pos.y + p->size.y * 0.5f, p->pos.z - jit * 0.6f));
+        bool outdoor = World_IsOutdoorCell((int)floorf(p->pos.x / CELL), (int)floorf(p->pos.z / CELL));
+        Color L = World_LightAt((Vector3){ p->pos.x, p->pos.y + p->size.y * 0.45f, p->pos.z }, outdoor);
+        float tint[4] = {
+            (L.r / 255.0f) * (p->tint.r / 255.0f),
+            (L.g / 255.0f) * (p->tint.g / 255.0f),
+            (L.b / 255.0f) * (p->tint.b / 255.0f),
+            1.0f
+        };
+        SetShaderValue(g_propShader, g_propLocTint, tint, SHADER_UNIFORM_VEC4);
+        float psize[3] = { p->size.x, p->size.y, p->size.z };
+        SetShaderValue(g_propShader, g_propLocSize, psize, SHADER_UNIFORM_VEC3);
+        float localMap = p->round ? 0.0f : 1.0f;
+        SetShaderValue(g_propShader, g_propLocLocal, &localMap, SHADER_UNIFORM_FLOAT);
         Mesh mesh = p->round ? s_barrelMesh : (Mesh){ 0 };
         if (!p->round) {
-            bool outdoor = World_IsOutdoorCell((int)floorf(p->pos.x / CELL), (int)floorf(p->pos.z / CELL));
-            Color L = World_LightAt((Vector3){ p->pos.x, p->pos.y + p->size.y * 0.45f, p->pos.z }, outdoor);
-            float tint[4] = {
-                (L.r / 255.0f) * (p->tint.r / 255.0f),
-                (L.g / 255.0f) * (p->tint.g / 255.0f),
-                (L.b / 255.0f) * (p->tint.b / 255.0f),
-                1.0f
-            };
-            SetShaderValue(g_worldShader, g_locTint, tint, SHADER_UNIFORM_VEC4);
             /* Unit cube is regenerated once and cached below. */
             static Mesh cube = { 0 };
             static bool cubeInit = false;
             if (!cubeInit) { cube = GenMeshCube(1.0f, 1.0f, 1.0f); UploadMesh(&cube, false); cubeInit = true; }
-            DrawMesh(cube, s_mat[tex], mat);
+            DrawMesh(cube, s_propMat[tex], mat);
         } else {
-            bool outdoor = World_IsOutdoorCell((int)floorf(p->pos.x / CELL), (int)floorf(p->pos.z / CELL));
-            Color L = World_LightAt((Vector3){ p->pos.x, p->pos.y + p->size.y * 0.45f, p->pos.z }, outdoor);
-            float tint[4] = {
-                (L.r / 255.0f) * (p->tint.r / 255.0f),
-                (L.g / 255.0f) * (p->tint.g / 255.0f),
-                (L.b / 255.0f) * (p->tint.b / 255.0f),
-                1.0f
-            };
-            SetShaderValue(g_worldShader, g_locTint, tint, SHADER_UNIFORM_VEC4);
-            DrawMesh(mesh, s_mat[tex], mat);
+            DrawMesh(mesh, s_propMat[tex], mat);
         }
     }
     float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-    SetShaderValue(g_worldShader, g_locTint, white, SHADER_UNIFORM_VEC4);
+    SetShaderValue(g_propShader, g_propLocTint, white, SHADER_UNIFORM_VEC4);
 }
 
 const char *World_ZoneName(Vector3 pos)
 {
     int x = (int)floorf(pos.x / CELL), y = (int)floorf(pos.z / CELL);
-    if (y >= 2 && y <= 6 && x >= 16 && x <= 23) return "黑曜圣所";
-    if (y >= 6 && y <= 16 && x >= 10 && x <= 31) return "地下墓穴";
-    if (y >= 15 && y <= 24 && x >= 28 && x <= 38) return "沉钟礼拜堂";
-    if (y >= 17 && y <= 24 && x >= 11 && x <= 28) return "古堡大厅";
-    if (y >= 17 && y <= 24 && x >= 5 && x <= 11) return "军械库";
-    if (y >= 19 && y <= 23 && x >= 1 && x <= 5) return "密室";
-    return "黑曜前庭";
+
+    /* Obsidian shrine: the walled arena in the far north. */
+    if (y <= 7 && x >= 14 && x <= 25) return "黑曜圣所";
+    /* Stair flight and sealed gate wing. */
+    if (y >= 8 && y <= 11 && x >= 18 && x <= 21) return "圣所石阶";
+    /* West wing: the armory (SMG). */
+    if (x <= 10 && y >= 12 && y <= 24) return "军械库";
+    /* East wing: the bell chapel (shotgun). */
+    if (x >= 30 && y >= 11 && y <= 25) return "沉钟礼拜堂";
+    /* South: spawn chamber and its north-running corridor. */
+    if (y >= 28) return "黑曜前庭";
+    if (y >= 24 && x >= 18 && x <= 21) return "前庭走廊";
+    /* Everything left under the dome is the circular great hall. */
+    return "古堡大厅";
 }

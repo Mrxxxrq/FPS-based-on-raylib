@@ -123,10 +123,10 @@ static void DrawLevelSprites(void)
 {
     float t = g_game.time;
 
-    /* Banners hung on the Great Hall's north wall. */
+    /* Banners hung on the Great Hall's north wall, flanking the stair gate. */
     static const Vector3 banners[2] = {
-        { 14.1f * CELL, 1.90f, 17.0f * CELL + 0.16f },
-        { 25.9f * CELL, 1.90f, 17.0f * CELL + 0.16f }
+        { 16.5f * CELL, 1.90f, 12.0f * CELL - 0.14f },
+        { 23.5f * CELL, 1.90f, 12.0f * CELL - 0.14f }
     };
     for (int i = 0; i < 2; i++) {
         float sway = sinf(t * 1.3f + (float)i * 1.7f) * 0.03f;
@@ -138,7 +138,7 @@ static void DrawLevelSprites(void)
     /* Portal in the Obsidian Shrine. */
     {
         float pulse = 0.5f + 0.5f * sinf(t * 2.3f);
-        Vector3 pp = { 20.0f * CELL, 0.03f, 4.40f * CELL };
+        Vector3 pp = { 20.0f * CELL, 0.03f, 1.12f * CELL };
         float w = 1.72f + 0.06f * pulse;
         float h = 2.30f + 0.08f * pulse;
         Color pt = { 255, (unsigned char)(208 + 40 * pulse), (unsigned char)(236 + 19 * pulse), 255 };
@@ -439,11 +439,11 @@ static Camera3D TitleCamera(void)
     Camera3D cam;
     memset(&cam, 0, sizeof(cam));
     cam.position = (Vector3){
-        20.0f * CELL + sinf(t * 0.13f) * 1.7f,
+        20.0f * CELL + sinf(t * 0.13f) * 1.5f,
         2.55f + sinf(t * 0.31f) * 0.16f,
-        31.4f * CELL + cosf(t * 0.11f) * 0.5f
+        22.5f * CELL + cosf(t * 0.11f) * 0.45f
     };
-    cam.target = (Vector3){ 20.0f * CELL + sinf(t * 0.09f) * 0.9f, 3.15f, 23.0f * CELL };
+    cam.target = (Vector3){ 20.0f * CELL + sinf(t * 0.09f) * 0.9f, 3.0f, 13.0f * CELL };
     cam.up = (Vector3){ 0.0f, 1.0f, 0.0f };
     cam.fovy = 60.0f;
     cam.projection = CAMERA_PERSPECTIVE;
@@ -485,6 +485,10 @@ void Render_Frame(void)
     SetShaderValue(g_worldShader, g_locFogStart, &fStart, SHADER_UNIFORM_FLOAT);
     SetShaderValue(g_worldShader, g_locFogEnd, &fEnd, SHADER_UNIFORM_FLOAT);
     SetShaderValue(g_worldShader, g_locFogDensity, &fDens, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_propShader, g_propLocFogColor, fogCol, SHADER_UNIFORM_VEC3);
+    SetShaderValue(g_propShader, g_propLocFogStart, &fStart, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_propShader, g_propLocFogEnd, &fEnd, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_propShader, g_propLocFogDensity, &fDens, SHADER_UNIFORM_FLOAT);
     SetShaderValue(g_spriteShader, g_sprLocFogColor, fogCol, SHADER_UNIFORM_VEC3);
     SetShaderValue(g_spriteShader, g_sprLocFogStart, &fStart, SHADER_UNIFORM_FLOAT);
     SetShaderValue(g_spriteShader, g_sprLocFogEnd, &fEnd, SHADER_UNIFORM_FLOAT);

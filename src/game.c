@@ -44,14 +44,14 @@ void Game_StartNew(void)
 const char *Game_ObjectiveText(void)
 {
     static char buf[160];
-    bool gateOpen = g_doorOpen[19][6] || g_doorOpen[20][6];
-    bool frontDoorOpen = g_doorOpen[19][25] || g_doorOpen[20][25];
-    if (gateOpen) return "目标：穿过铁闸，抵达黑曜圣所";
+    bool gateOpen = g_doorOpen[19][11] || g_doorOpen[20][11];
+    bool frontDoorOpen = g_doorOpen[19][24] || g_doorOpen[20][24];
+    if (gateOpen) return "目标：穿过铁闸，踏入黑曜圣所";
     if (!frontDoorOpen) return "目标：推开前庭北面的木门，进入古堡（走到门前按 E）";
-    if (g_player.sigils >= 3) return "目标：圣印已集齐——前往地下墓穴最北端，开启铁闸";
-    if (g_dev.allSigils) return "目标：直抵地下墓穴北侧，开启铁闸（万能圣印）";
+    if (g_player.sigils >= 3) return "目标：圣印已集齐——沿大厅北侧石阶而上，开启铁闸";
+    if (g_dev.allSigils) return "目标：沿大厅北侧石阶而上，开启铁闸（万能圣印）";
     if (g_dev.unlocked) return "目标：自由探索，用 1 / 2 / 3 切换手枪、霰弹枪、冲锋枪";
-    snprintf(buf, sizeof(buf), "目标：搜集黑曜圣印（%d/3）——军械库、礼拜堂、地下墓穴各藏一枚", g_player.sigils);
+    snprintf(buf, sizeof(buf), "目标：搜集黑曜圣印（%d/3）——军械库、礼拜堂、大厅各藏一枚", g_player.sigils);
     return buf;
 }
 
@@ -310,7 +310,7 @@ static void DrawHelpOverlay(void)
         "1 手枪   ·   2 霰弹枪   ·   3 冲锋枪",
         "Ctrl 或 C   /   空格",
         "Shift",
-        "E（开门 · 开铁闸 · 推密墙）",
+        "E（开门 · 开铁闸）",
         "Esc"
     };
     for (int i = 0; i < 9; i++) {
@@ -322,7 +322,7 @@ static void DrawHelpOverlay(void)
     }
     DrawKeyHint("滚轮也可切枪；M3 武器 · M1 霰弹枪 · M2 冲锋枪。", 620.0f, 0.95f);
     DrawMenuList(s_helpItems, 1, 664, 1.0f);
-    DrawKeyHint("提示：木门靠近后按 E 推开；铁闸需要三枚黑曜圣印；留意松动的墙砖。", 748.0f, 0.95f);
+    DrawKeyHint("提示：木门靠近后按 E 推开；铁闸需要三枚黑曜圣印；木箱与油桶可以打碎，里面常有补给。", 748.0f, 0.95f);
 }
 
 static void DrawPauseOverlay(void)
@@ -464,6 +464,7 @@ void Game_Update(float dt)
                 simDt = dt * 0.06f;
             }
             Player_Update(simDt);
+            World_PruneProps(simDt);
             Enemy_UpdateAll(simDt);
             FX_Update(simDt);
             Pickup_UpdateAll(simDt);

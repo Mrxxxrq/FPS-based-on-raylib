@@ -194,6 +194,30 @@ void FX_SpawnDust(Vector3 pos, int count, Color color)
     }
 }
 
+/* Chunks and splinters thrown out when a crate, barrel, pew or bench is shot
+ * apart (material: PROP_MAT_WOOD / PROP_MAT_METAL / PROP_MAT_STONE). */
+void FX_SpawnDebris(Vector3 pos, Vector3 dir, int material, int count, bool heavy)
+{
+    if (count <= 0) return;
+    bool metal = (material == PROP_MAT_METAL);
+    for (int i = 0; i < count; i++) {
+        Particle *p = AllocParticle();
+        if (!p) return;
+        float spread = heavy ? 2.1f : 1.15f;
+        Vector3 push = Vector3Scale(dir, RandF(0.3f, 2.2f));
+        p->pos = (Vector3){ pos.x + RandF(-.26f, .26f), pos.y + RandF(-.26f, .30f), pos.z + RandF(-.26f, .26f) };
+        p->vel = (Vector3){ push.x + RandF(-spread, spread), RandF(.9f, 3.0f), push.z + RandF(-spread, spread) };
+        p->gravity = 7.0f;
+        p->life = p->maxLife = RandF(.45f, .95f);
+        p->size = RandF(.05f, .12f);
+        p->ember = false;
+        if (metal) p->color = (rand() % 3 == 0) ? (Color){ 196, 202, 216, 255 } : (Color){ 96, 100, 112, 255 };
+        else if (material == PROP_MAT_STONE) p->color = (rand() & 1) ? (Color){ 158, 154, 150, 255 } : (Color){ 112, 108, 106, 255 };
+        else p->color = (rand() % 3 == 0) ? (Color){ 176, 140, 96, 255 } : ((rand() & 1) ? (Color){ 132, 96, 62, 255 } : (Color){ 96, 68, 44, 255 });
+    }
+    if (metal) FX_SpawnSparks(pos, dir, heavy ? 10 : 4, (Color){ 255, 204, 128, 255 }, false);
+}
+
 void FX_SpawnMuzzleSmoke(Vector3 pos, Vector3 dir, Color color)
 {
     for (int i = 0; i < 4; i++) {

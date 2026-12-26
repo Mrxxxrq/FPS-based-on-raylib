@@ -4,7 +4,53 @@
 
 ---
 
-## 最新一轮：准星、霰弹枪视图、像素风 UI 与字体
+## 最新一轮：写实材质、新地图、可破坏物与全套新音效
+
+### 1. 地图重做（`resources/maps/castle.map`、`src/level.c`、`src/world.c`）
+
+- 按草图重排为 40×36 新布局，BFS 校验 418 个可行走格全部连通、无孤岛：
+  - **黑曜前庭**（南侧出生房，x16..23 / y29..34，木地板 `_`，`H` 厚石板墙、`W` 木顶）→ 2 格宽走廊（x19..20 / y25..28）→ 南木门 `D` @ (19,24)(20,24)。
+  - **古堡大厅**（中央圆厅，约 12×12 格石板地 `,`，中心红毯 `r` 6×6）：4 根石柱、4 座火盆、8 面壁灯、南/西/东三处出口，北侧为通往石阶的 2 格开口；西南高台放第 3 枚圣印。
+  - **军械库**（西翼 x3..9 / y14..22，木地板，`B` 红砖墙）经 2 格走廊（y17..18，x11..16）与西木门 `D` @ (10,17)(10,18) 相连。
+  - **沉钟礼拜堂**（东翼 x31..37 / y13..23，石砖 `;`，`H` 墙）经走廊（x23..29）与东木门 `D` @ (30,17)(30,18) 相连；北墙两扇彩窗 `W` @ (33,12)(35,12)。
+  - **圣所石阶**（大厅正北，x19..20 / y8..10 新增地板字符 `=` → `TEX_FLOOR_STEP`，`C` 灰砖夹墙）+ 铁闸 `X` @ (19,11)(20,11)。
+  - **黑曜圣所**（最北 x15..24 / y1..7，深色岩石 `K`，2 火盆、2 暗岩柱、壁灯）。
+- 修复大量悬浮 / 隔空构件：`AllocProp` 统一以「格单位 XZ + 米制底部 Y」定位，所有摆件、火把、拾取物、敌人都落在对应的地板格中心；壁灯改为 `AddTorchOnWall` 按墙侧贴在墙面前 0.07 格；叠放木箱改为 `y=0` 与 `y=1.05` 两层贴合。
+- `World_IsOutdoorCell` 现在只把 `.` 视为露天，其余格（含新 `,` 大厅地面）都会生成天花板；`World_ZoneName` 按新区域重写（黑曜前庭 / 前庭走廊 / 古堡大厅 / 军械库 / 沉钟礼拜堂 / 圣所石阶 / 黑曜圣所）。
+- 胜利点移到圣所传送门 (20.0, 1.95) 格；HUD 目标文案顺序改为：推开前庭木门 → 搜齐三枚圣印 → 沿大厅北侧石阶升起铁闸 → 踏入圣所。
+- 敌人 14 名：大厅 4 守卫 + 1 精锐；军械库 2 守卫；礼拜堂 2 精锐 + 2 守卫；圣所审判官 + 2 精锐。
+
+### 2. 写实材质（`resources/textures/`，ambientCG CC0 + OGA 彩窗）
+
+- 21 张世界贴图全部替换为真实照片级 CC0 材质（ambientCG 1K-JPG 缩放至 512，木箱 / 油桶 256），逐项 assetId 见 `resources/textures/SOURCES.md`；新增 `floor_step.png`（PavingStones046）供石阶使用；`window_gothic.png` 改为 OGA `gothic-window-tileset` 的两块尖拱彩窗。
+- `assets.c` 对世界贴图改用 `LoadTexSmooth`（mipmap + 双线性）并设置 `TEXTURE_WRAP_REPEAT`。
+- 新增道具着色器 `resources/shaders/prop.vs` / `prop.fs`：箱体类道具按局部坐标做面投影平铺（每 1.1 m 一个纹理周期），圆柱（油桶）沿用网格 UV，避免高柱、长椅、祭坛把一张贴图拉糊；`world.c` 新增 `s_propMat[TEX_COUNT]`，`render.c` 同步雾参数。
+- 光照中性化：室内环境光 `0.165/0.168/0.245 → 0.205/0.208/0.285`，火把颜色去饱和（`warm` / `warmHall` / `warmCursed`），军械库与圣所提高火把 / 火盆强度与半径，东西走廊补 4 盏壁灯。
+
+### 3. 物体破坏与掉落（`src/game.h`、`src/world.c`、`src/level.c`、`src/fx.c`、`src/player.c`）
+
+- `Prop` 增加 `hp / maxHp / mat / loot / shake`：`hp > 0` 可破坏，`hp == 0` 已销毁，`hp < 0` 不可破坏。`World_RaycastEx(..., &propIdx)` 会把最近命中的道具索引带回开火逻辑。
+- 可破坏物：木箱 40 HP（`PROP_MAT_WOOD`）、油桶 32 HP（`PROP_MAT_METAL`）、教堂长椅 70 HP（`PROP_MAT_WOOD`），共 18 件；`World_DamageProp` 扣血并触发受击抖动 `shake`，归零时标记销毁、生成 `FX_SpawnDebris`（木 / 金属 / 石三套碎片配色，金属附火花）与 `FX_SpawnDust`，按类型播放 `SFX_CRATE_BREAK` / `SFX_BARREL_BREAK`。
+- 叠放支撑：底层物件被打碎时，上方贴合支撑的物件自动落到同一地面高度，不再悬空。
+- 掉落：`Level_OnPropDestroyed` 调 `Pickup_SpawnWorld` 在物件位置生成补给（木箱：子弹 / 绷带 / 霰弹 / 冲锋枪弹 / 护甲 / 治疗药剂；油桶：子弹 / 绷带 / 护甲；长椅：护甲 / 治疗药剂），并自动避开墙体。
+- `World_PruneProps` 每帧压缩已销毁道具并重建寻路；`World_RebuildNav`、`World_BlockedAt`、`RaycastProps`、`World_DrawProps` 都跳过已销毁道具。
+
+### 4. 冲锋枪刷新点修复
+
+- 新地图军械库西侧 (4.5, 19.5) 放置 `PICKUP_WEAPON_SMG`，旁边 (3.5, 20.5) 配 `PICKUP_AMMO_SMG`；实测走入即可拾取并自动切枪（`owned[2]=1, mag=32, reserve=64`）。
+
+### 5. 全套新音效（`resources/audio/`，OpenGameArt CC0 为主）
+
+- 枪声：`pistol.wav`（tabasco cz.wav）、`shotgun.wav`（shotty.wav）、`smg.wav`（sks.wav）、`enemy_shot.wav`（bart ak47.ogg），全部按起音 / 衰减区间截取并归一化。
+- 脚步：删除旧 `step1..4.wav`，按材质拆为三组各 4 个变体 —— `step_stone1..4`（石）、`step_wood1..4`（木）、`step_carpet1..4`（地毯）。`player.c` 新增 `StepSoundAt` 按脚下格字符选择：`_`/`w` → 木，`r` → 地毯（音量 ×0.78），其余 → 石；行走 / 冲刺 / 下蹲 / 跳跃 / 落地音量分别 0.42 / 0.56 / 0.22 / 0.42 / 0.55，并带 ±7% 随机音高。
+- 敌人：`enemy_alert / enemy_pain / enemy_death / inquisitor_alert`（ogrebane 怪物音效包），`player_hurt`（thebardofblasphemy 男声痛呼）。
+- 交互与破坏：新增 `SFX_CRATE_BREAK`（bfh1_wood_breaking_03）与 `SFX_BARREL_BREAK`（bfh1_metal_hit_02）；`door_open / gate_open / secret_open / reload / shell / fire_stone / fire_wood / fire_kill / hitmarker / dry_fire / switch / ui_move / ui_select / pickup_*` 全部换为新素材。
+- 逐文件来源、作者、许可与截取时间段见 `resources/audio/SOURCES.md`；其中石质脚步为 CC-BY 3.0，已在同文件与 README 中署名 swuing、ceberation 与打包者 congusbongus。
+- 开火时的「墙材质冲击声」改为按玩家脚下格判断木 / 石；`autoshot.c`、截图脚本按新地图坐标重写，`ui_glyphs.txt` 按新文案重新生成（295 字）。
+
+---
+
+## 上一轮：准星、霰弹枪视图、像素风 UI 与字体
 
 ### 1. 准星消失修复（`src/player.c` · `Player_DrawShotFeedback`）
 
@@ -98,6 +144,18 @@
 
 | 来源 | 实际用途 | 许可 |
 |---|---|---|
+| [ambientCG](https://ambientcg.com) 1K-JPG 材质 15 套（生成 20 张贴图） | 世界墙面 / 地板 / 天花板 / 门 / 闸 / 箱 / 桶（见 `resources/textures/SOURCES.md`） | CC0 |
+| [Gothic Window Tileset](https://opengameart.org/content/gothic-window-tileset)（shoehorn） | 礼拜堂彩窗 `window_gothic.png` | CC0 |
+| [Gunshot Sounds](https://opengameart.org/content/gunshot-sounds)（tabasco） | 手枪 / 霰弹枪 / 冲锋枪枪声 | CC0 |
+| [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library)（bart） | 敌人步枪声 | CC0 |
+| [100 CC0 SFX #2](https://opengameart.org/content/100-cc0-sfx-2)（rubberduck） | 木地板脚步、铁闸 / 锁、命中、拾取、界面切换等 | CC0 |
+| [75 CC0 breaking / falling / hit SFX](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx)（rubberduck） | 木箱 / 油桶破碎、撞击材质声 | CC0 |
+| [Monster Sound Effects Pack](https://opengameart.org/content/monster-sound-effects-pack)（ogrebane） | 敌人警觉 / 受击 / 死亡 / 审判官低吼 | CC0 |
+| [Grunts of male death and pain](https://opengameart.org/content/grunts-male-death-and-pain)（thebardofblasphemy） | 玩家受伤声 | CC0 |
+| [Gun reload sounds](https://opengameart.org/content/gun-reload-sounds)（springyspringo） | 装填 / 上膛 | CC0 |
+| [Door Lock Sounds](https://opengameart.org/content/door-lock-sounds)（cough-e） | 木门开启 | CC0 |
+| [Footsteps Leather, Cloth, Armor](https://opengameart.org/content/footsteps-leather-cloth-armor)（haeldb） | 红地毯脚步 `step_carpet1..4` | OGA-BY 3.0 / CC0 双许可 |
+| [Footsteps on different surfaces](https://opengameart.org/content/footsteps-on-different-surfaces)（congusbongus；swuing、ceberation） | 石质脚步 `step_stone1..4` | CC-BY 3.0（署名见 `resources/audio/SOURCES.md`） |
 | [Freedoom](https://github.com/freedoom/freedoom) `pisga0/pisgb0/sht2a0/sht2b0/chgga0/chggb0` | 第一人称武器视图（待机 / 开火） | BSD-3-Clause（`resources/weapon/freedoom_src/COPYING.md`） |
 | [Tiny RPG - Dark Dwellers GUI](https://opengameart.org/content/tiny-rpg-dark-dwellers-gui)（tiopalada） | 像素面板 / 按钮 / 横幅 / 进度条 | CC0（`resources/ui/dd/SOURCES.md`） |
 | [Tiny gun icons (16x16)](https://opengameart.org/content/tiny-gun-icons-16x16)（congusbongus） | HUD 武器图标 | CC0（`resources/ui/icons_src/SOURCES.md`） |
@@ -111,5 +169,7 @@
 ## 六、构建与验证
 
 - 正式构建：`mingw32-make config=release_x64` → `bin/Release/FPS.exe`。
-- 逻辑回归（项目外临时 harness）：切枪各场景、dev 各开关、解锁与补满、一击必杀、重开保留开关，共 26 项。
-- 截图回归：`-DDEV_CAPTURE` 覆盖三把武器待机 / 开火 / 命中、另两把枪待机、标题 / 帮助 / 暂停 / 阵亡 / 胜利、开发者面板与 HUD 标记等画面；`-DAUTOSHOT` 走完整个关卡流程。
+- 逻辑回归（项目外临时 harness）：切枪各场景、dev 各开关、解锁与补满、一击必杀、重开保留开关，共 26 项，全部 PASS。
+- 交互回归（`-DAUTOSHOT`，新地图坐标）：南木门提示「按 E 推开木门」→ 两格可通行；军械库门 (10,17) 开；礼拜堂门 (30,17) 开；铁闸未集齐圣印保持关闭，集齐后打开；全部通过。
+- 破坏与拾取验证（临时 capture harness）：木箱 / 油桶 / 长椅均可击碎并触发碎片与掉落；叠放木箱底层击碎后上层落地（`floating_above_ground` 只剩另外两组未动木箱堆）；军械库冲锋枪可直接拾取并切换。
+- 截图回归：`-DDEV_CAPTURE` 覆盖新地图各区域（前庭、走廊、大厅四向、军械库、礼拜堂、石阶、圣所、破坏前后）、三把武器待机 / 开火 / 命中、标题 / 帮助 / 暂停 / 阵亡 / 胜利、开发者面板与 HUD 标记等画面；`-DAUTOSHOT` 走完全新关卡流程与 5 项交互回归。

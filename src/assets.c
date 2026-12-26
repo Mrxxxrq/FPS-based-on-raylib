@@ -17,7 +17,7 @@ Texture2D g_texWeaponUI[3];
 Font g_fontHud, g_fontBig, g_fontTitle, g_fontHeading;
 Sound g_sfx[SFX_COUNT];
 Music g_musicAmbient, g_musicOrgan;
-Shader g_worldShader, g_spriteShader, g_postShader;
+Shader g_worldShader, g_spriteShader, g_propShader, g_postShader;
 RenderTexture2D g_target;
 Mesh g_quadMesh;
 Material g_quadMat;
@@ -26,6 +26,7 @@ int g_locFogColor, g_locFogStart, g_locFogEnd, g_locFogDensity, g_locTint, g_loc
 int g_sprLocFogColor, g_sprLocFogStart, g_sprLocFogEnd, g_sprLocFogDensity;
 int g_sprLocTint, g_sprLocUvRect, g_sprLocAlphaCut;
 int g_postTime, g_postDamage, g_postLowHealth, g_postMuzzle;
+int g_propLocFogColor, g_propLocFogStart, g_propLocFogEnd, g_propLocFogDensity, g_propLocTint, g_propLocSize, g_propLocLocal;
 
 static Texture2D LoadTexPoint(const char *path)
 {
@@ -162,14 +163,17 @@ void Assets_Load(void)
         "textures/floor_tile.png",
         "textures/floor_crypt.png",
         "textures/floor_carpet.png",
+        "textures/floor_step.png",
         "textures/ceil_wood.png",
         "textures/ceil_stone.png",
         "textures/crate.png",
         "textures/barrel.png"
     };
+    /* Every world texture is a photographed / scanned CC0 PBR albedo map
+     * (ambientCG, see textures/SOURCES.md), so they are all loaded with
+     * mipmaps + bilinear filtering and tile across walls and floors. */
     for (int i = 0; i < TEX_COUNT; i++) {
-        bool smooth = (i >= TEX_FLOOR_COBBLE && i <= TEX_CEIL_STONE);
-        g_texWorld[i] = smooth ? LoadTexSmooth(worldPaths[i]) : LoadTexPoint(worldPaths[i]);
+        g_texWorld[i] = LoadTexSmooth(worldPaths[i]);
         SetTextureWrap(g_texWorld[i], TEXTURE_WRAP_REPEAT);
     }
 
@@ -262,10 +266,18 @@ void Assets_Load(void)
     g_sfx[SFX_ENEMY_DEATH] = LoadSfxFile("enemy_death.wav");
     g_sfx[SFX_INQ_ALERT] = LoadSfxFile("inquisitor_alert.wav");
     g_sfx[SFX_PLAYER_HURT] = LoadSfxFile("player_hurt.wav");
-    g_sfx[SFX_STEP1] = LoadSfxFile("step1.wav");
-    g_sfx[SFX_STEP2] = LoadSfxFile("step2.wav");
-    g_sfx[SFX_STEP3] = LoadSfxFile("step3.wav");
-    g_sfx[SFX_STEP4] = LoadSfxFile("step4.wav");
+    g_sfx[SFX_STEP_STONE1] = LoadSfxFile("step_stone1.wav");
+    g_sfx[SFX_STEP_STONE2] = LoadSfxFile("step_stone2.wav");
+    g_sfx[SFX_STEP_STONE3] = LoadSfxFile("step_stone3.wav");
+    g_sfx[SFX_STEP_STONE4] = LoadSfxFile("step_stone4.wav");
+    g_sfx[SFX_STEP_WOOD1] = LoadSfxFile("step_wood1.wav");
+    g_sfx[SFX_STEP_WOOD2] = LoadSfxFile("step_wood2.wav");
+    g_sfx[SFX_STEP_WOOD3] = LoadSfxFile("step_wood3.wav");
+    g_sfx[SFX_STEP_WOOD4] = LoadSfxFile("step_wood4.wav");
+    g_sfx[SFX_STEP_CARPET1] = LoadSfxFile("step_carpet1.wav");
+    g_sfx[SFX_STEP_CARPET2] = LoadSfxFile("step_carpet2.wav");
+    g_sfx[SFX_STEP_CARPET3] = LoadSfxFile("step_carpet3.wav");
+    g_sfx[SFX_STEP_CARPET4] = LoadSfxFile("step_carpet4.wav");
     g_sfx[SFX_RELOAD] = LoadSfxFile("reload.wav");
     g_sfx[SFX_SWITCH] = LoadSfxFile("switch.wav");
     g_sfx[SFX_PICK_HEALTH] = LoadSfxFile("pickup_health.wav");
@@ -282,6 +294,8 @@ void Assets_Load(void)
     g_sfx[SFX_IMPACT_WOOD] = LoadSfxFile("fire_wood.wav");
     g_sfx[SFX_IMPACT_KILL] = LoadSfxFile("fire_kill.wav");
     g_sfx[SFX_SHELL] = LoadSfxFile("shell.wav");
+    g_sfx[SFX_CRATE_BREAK] = LoadSfxFile("crate_break.wav");
+    g_sfx[SFX_BARREL_BREAK] = LoadSfxFile("barrel_break.wav");
 
     g_musicAmbient = LoadMusicStream("audio/ambience_dungeon.ogg");
     g_musicOrgan = LoadMusicStream("audio/music_organ.wav");
@@ -290,6 +304,7 @@ void Assets_Load(void)
 
     /* Shaders */
     g_worldShader = LoadShader("shaders/world.vs", "shaders/world.fs");
+    g_propShader = LoadShader("shaders/prop.vs", "shaders/prop.fs");
     g_spriteShader = LoadShader("shaders/sprite.vs", "shaders/sprite.fs");
     g_postShader = LoadShader("shaders/post.vs", "shaders/post.fs");
     g_locFogColor = GetShaderLocation(g_worldShader, "fogColor");
@@ -297,6 +312,14 @@ void Assets_Load(void)
     g_locFogEnd = GetShaderLocation(g_worldShader, "fogEnd");
     g_locFogDensity = GetShaderLocation(g_worldShader, "fogDensity");
     g_locTint = GetShaderLocation(g_worldShader, "tint");
+
+    g_propLocFogColor = GetShaderLocation(g_propShader, "fogColor");
+    g_propLocFogStart = GetShaderLocation(g_propShader, "fogStart");
+    g_propLocFogEnd = GetShaderLocation(g_propShader, "fogEnd");
+    g_propLocFogDensity = GetShaderLocation(g_propShader, "fogDensity");
+    g_propLocTint = GetShaderLocation(g_propShader, "tint");
+    g_propLocSize = GetShaderLocation(g_propShader, "propSize");
+    g_propLocLocal = GetShaderLocation(g_propShader, "localMap");
 
     g_sprLocFogColor = GetShaderLocation(g_spriteShader, "fogColor");
     g_sprLocFogStart = GetShaderLocation(g_spriteShader, "fogStart");
@@ -336,7 +359,7 @@ void Assets_Unload(void)
     UnloadFont(g_fontHud);   /* all four font handles share one atlas */
     for (int i = 0; i < SFX_COUNT; i++) UnloadSound(g_sfx[i]);
     UnloadMusicStream(g_musicAmbient); UnloadMusicStream(g_musicOrgan);
-    UnloadShader(g_worldShader); UnloadShader(g_spriteShader); UnloadShader(g_postShader);
+    UnloadShader(g_worldShader); UnloadShader(g_spriteShader); UnloadShader(g_propShader); UnloadShader(g_postShader);
     /* Textures were already released above, so only free the billboard mesh.
      * (UnloadMaterial would try to unload the diffuse texture a second time.) */
     UnloadMesh(g_quadMesh);
