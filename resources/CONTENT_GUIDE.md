@@ -19,12 +19,14 @@
   "props": "defs/props.json",
   "loot": "defs/loot.json",
   "rules": "defs/rules.json",
+  "models": "defs/models.json",
   "locale": "locale/zh-CN.json"
 }
 ```
 
 `Content_Load()` 依次加载：locale → weapons → pickups（按 id 引用 weapon）→ loot（引用 pickup / weapon id）
-→ enemies（引用 loot id、音效 key、图集路径）→ props（引用 loot id 与关卡材质名）→ rules（引用 weapon id、door id）。
+→ enemies（引用 loot id、音效 key、图集路径）→ props（引用 loot id、关卡材质名、可选 model id）→ rules（引用 weapon id、door id）
+→ `Assets3D_LoadManifest(models)`（3D 模型注册表，当前可为空）。
 随后 `Level_ReloadLayoutAndSpawn()` 调 `World_LoadLevel(Content_LevelPath())`，读取关卡并按原型实例化。
 每次重开一局只重读关卡与实例化，不重读原型、不重载贴图。
 
@@ -44,7 +46,8 @@ Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pi
 | 武器 | 持枪状态机、开火 / 散布 / 换弹 / 切枪机制、准星绘制、视图模型动画档案 | `defs/weapons.json` 的属性、贴图、锚点、音效 key、准星与反馈参数 |
 | 敌人 | AI 状态机、BFS 寻路、视线与射击、受击 / 死亡流程、8×7 精灵图集选帧 | `defs/enemies.json` 的原型数值、图集、表现开关、掉落表 |
 | 拾取物 | 5 种通用效果解释器（health / armor / ammo / weapon / sigil）、拾取判定、浮动绘制 | `defs/pickups.json` 的效果参数、贴图、大小、提示模板、颜色、音效 |
-| 道具 | 盒体 / 圆柱网格、三向投影材质、受击 / 破坏 / 碎片流程、通用掉落表解释器 | `defs/props.json` 原型 + `levels/*.json → props[]` 实例 + `defs/loot.json` |
+| 道具 | 盒体 / 圆柱网格、三向投影材质、受击 / 破坏 / 碎片流程、通用掉落表解释器；`"model"` 非空时改用导入的 3D 模型外观 | `defs/props.json` 原型 + `levels/*.json → props[]` 实例 + `defs/loot.json` + `defs/models.json` |
+| 3D 模型资产 | 路径安全校验、注册表、raylib `LoadModel` 懒加载 / 卸载、包围盒、`DrawModelEx` 绘制（`assets3d.c`） | `defs/models.json` 列出模型文件、缩放、pivot、preload |
 | 规则与目标 | 条件匹配器（doorOpen / doorClosed / relicsAtLeast / dev 开关） | `defs/rules.json`（开局、遗物与铁闸需求、目标提示顺序） |
 | 界面 | 9-slice 绘制、HUD / 菜单布局、字体与配色方案 | `locale/zh-CN.json` 全部文案模板；`ui/` 贴图资源；`fonts/ui_glyphs.txt` |
 
@@ -129,8 +132,9 @@ Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pi
 
 ### props.json（按 id 索引；上限 `MAX_PROP_TYPES=32`）
 
-`shape: box|cylinder`、`material`（关卡材质名）、`size`、`tint`、`solid`、`hp`（>0 可破坏）、`damageClass: stone|wood|metal`、`lootTable`（id，可省略）。
+`shape: box|cylinder`、`material`（关卡材质名）、`size`、`tint`（0..1，超过会夹到 1）、`solid`、`hp`（>0 可破坏）、`damageClass: stone|wood|metal`、`lootTable`（id，可省略）。
 关卡 `props[]` 可用 `size` 覆盖原型尺寸（例如不同大小的木箱），`tint` 可覆盖色调。
+可选模型字段：`"model": "<models.json 的 id>"` 用导入模型替换方块 / 圆柱外观；`"modelScale"`（默认 1，乘模型的 `scale`）、`"modelYawDeg"`（绕 Y 朝向）。此时碰撞 / 地面支撑 / 射线仍完全由本原型的 `shape/solid/size` 决定（`round` 沿用 `shape=cylinder`）。
 
 ### loot.json
 
@@ -189,3 +193,92 @@ python tools/update_glyphs.py   # 只收集 C 字符串字面量 + JSON 文案�
 | `BuildGlyphList` 码点上限 | 1024 | 含 ASCII 32..126（95 个） |
 
 引擎不支持任意多边形 / 斜面自由几何（只有 box 与 stairs 两类 brush）；如果需要曲面、斜坡、多层重叠楼层、可破坏墙体，需要先扩展世界碰撞与网格生成机制，再数据化。
+
+## 7. 3D 模型资产导入接口（assets3d，接口已就绪，当前未导入模型）
+
+实现：`src/assets3d.c` / 声明 `src/assets3d.h`（随 `game.h` 自动包含）；注册表 `resources/defs/models.json`（由 `game.json → "models"` 指向，当前 `"models": {}` 为空）。
+
+### 7.1 支持格式（取决于随附的 raylib 6.5）
+
+| 格式 | 说明 |
+|---|---|
+| `.glb`（glTF 2.0 二进制） | **推荐**：几何、PBR 贴图、骨骼数据可自包含在单文件里；raylib `LoadModel` 原生支持 |
+| `.gltf` + 外部 `.bin` / 贴图 | 支持，但外部文件必须一起放进 `resources/models/`（建议直接导出为 `.glb` 更省心） |
+| `.obj`（+ 可选 `.mtl`） | 支持静态网格；无骨骼动画 |
+| `.iqm` | 支持（骨骼 / 顶点动画数据可被 raylib 读取，当前项目尚未接动画播放） |
+| `.m3d` / `.vox` | raylib 自带加载器支持 |
+| `.fbx` / `.dae` / `.stl` / `.blend` | **不支持**：请先在 Blender 等 DCC 中导出 / 转换为 `.glb` |
+
+单位约定：导入后的世界是米；模型的原始单位 / 朝向 / 原点由 `scale` 与 `pivot` 校正（见 7.3）。
+
+### 7.2 资源根与路径安全（基于 resource_dir.h）
+
+`src/main.c` 的 `SetupPaths()` 调用模板 `resource_dir.h` 的 `SearchAndSetResourceDir("resources")`，把进程工作目录切到 `resources/`。
+`assets3d.c` 显式 include `resource_dir.h`，在 cwd 不是 resources（例如测试 / 工具直接调用 API）时用同一入口兜底定位，并记录资源根绝对路径（`Assets3D_ResourceRoot()`）。
+`models.json` 里的 `file` 一律是相对 `resources/` 的路径。加载前 `Assets3D_ValidatePath()` / `NormalizeAssetPath()` 会拒绝：
+
+- 空路径、控制字符、冒号；
+- 绝对路径（以 `/`、`\` 开头）、盘符路径（`C:`）；
+- `.` / `..` 段、空段（`a//b`）——防止越出 `resources/`；
+- 没有扩展名或扩展名不在 `glb/gltf/obj/iqm/m3d/vox`；
+- 文件在 `resources/` 下不存在（诊断里给出解析后的完整路径，`ModelAsset.error` 同样记录）。
+
+### 7.3 `defs/models.json` 格式
+
+```jsonc
+{
+  "models": {
+    "statue": {
+      "file": "models/statue.glb",     // 必填：相对 resources/ 的路径（正斜杠）
+      "scale": 1.0,                    // 导入缩放：模型单位 → 米（默认 1）
+      "pivot": [0.0, 0.0, 0.0],        // 模型局部坐标中应对齐到“摆放点”的点（米，缩放前）
+      "preload": false                 // true = 启动清单时立即 LoadModel；默认懒加载（第一次用到时）
+    }
+  }
+}
+```
+
+- **pivot**：默认原点；想让模型“底部中心”落在摆放点（道具的 `pos` 即底部中心）时，把 `pivot` 设为模型几何的底部中心（如 `[0, 0.0, 0]` 若建模时底部就在 y=0，或 `[0, -1.0, 0]` 若原点在模型中心、高 2 m）。`Assets3D_DrawById` 会按 `position - RotateY(yaw, pivot*scale)` 自动补偿。
+- **preload**：导入新素材时先设 `true` 跑一次 `tools/run_autoshot.ps1`，在 `screenshots/autoshot_v2.log` 看 `Assets3D: loaded '<id>' meshes=… materials=… triangles=… bounds=…`；失败会得到 `Assets3D: model '<id>' rejected: …` 或 `LoadModel(...) failed` 警告。
+- 额外字段当前不解释（保留扩展，如未来网格碰撞 colliders）。
+
+### 7.4 在引擎 / 关卡里使用
+
+**零代码接入（道具外观）**：在 `defs/props.json` 的某个原型里加 `"model": "statue"`（可选 `"modelScale": 1.0`、`"modelYawDeg": 0.0`），关卡 `props[]` 照常放 `{ "type": "statue", "pos": [...], "size": [...] }`：
+
+- `World_DrawProps()` 在 `g_propTypes[p->type].modelIndex >= 0` 时调用 `Assets3D_DrawById(...)`（内部懒加载 + 绘制）；模型缺失 / 损坏时记录警告并自动回退到内置方块 / 圆柱，不会让道具消失。
+- 碰撞体 = 该原型的 `shape`（box / cylinder）+ `size` + `solid`：通用的道具圆柱 / AABB 碰撞、顶部支撑（可以跳上去站住）、射线命中、接地阴影、寻路阻挡已经就绪（v2.1 的底层修复正是为了让任何实心道具——无论外观来自方块还是导入模型——都有一致的三维碰撞行为）。
+- 纯装饰模型可令 `solid:false`，则只绘制、不参与碰撞 / 支撑。
+
+**C API（任意位置绘制 / 自定义系统）**：
+
+```c
+ModelAsset *a = Assets3D_Load("statue");            // 懒加载；返回 model / bounds / error
+if (a) Assets3D_Draw("statue", pos, yawDeg, 1.0f, WHITE);   // pos = pivot 对齐的世界点
+int n = Assets3D_Count();                           // 注册表条目数
+char why[160]; Assets3D_ValidatePath("models/x.glb", why, sizeof(why));
+```
+
+清单由 `Content_Load()` 在加载道具 / 规则之后调用 `Assets3D_LoadManifest(modelsPath)` 自动完成（之后 `props.json` 的 `model` 引用会解析为 `PropTypeDef.modelIndex`）；`Content_Unload()` 调 `Assets3D_Unload()` 释放 GPU Model。
+
+### 7.5 当前边界（导入真实素材前须知）
+
+1. **着色器 / 光照**：导入模型现在由 raylib `DrawModelEx` + 模型自带 Material/Shader（默认基础贴图着色器）绘制——**不参与** `world.fs/prop.fs` 的动态点光、法线贴图、冷色主光、曝光色调映射与雾。下一步需要把导入 mesh 的材质换绑到项目的世界着色器（需要切線 / 法线 / 材质参数适配）或写一个 glTF PBR → 我们的光照 uniform 的桥接材质。
+2. **碰撞**：不从网格自动生成。道具路线用 `shape/size/solid` 的 AABB / 圆柱近似；如要更贴合雕像 / 不规则家具，可在未来给 `PropTypeDef` 增加多个碰撞盒（`colliders[]`）；raylib 的 `GetRayCollisionMesh` 可用于逐三角精确射线。
+3. **静态场景模型实例**：目前只通过 `props.json` + `props[]` 摆放（可非实体作装饰）；尚无独立的关卡 `modelInstances[]`。注册表与 `Assets3D_DrawById` 已可直接复用，未来在 `World_LoadLevel` 增加一个实例数组即可。
+4. **动画**：`LoadModel` 可读 glTF 骨骼 / Morph 数据，但本接口只提供静态 `Model`、无 `ModelAnimation` 播放；骨骼蒙皮动画、多材质 PBR 重绑定、LOD / 合批是导入真实角色 / 复杂场景时的后续工作。
+5. **测试现状**：`ASSET3D TEST` 验证注册表为空（0 models）、资源根正确、拒绝坏扩展 / 越界 / 绝对路径 / 缺失文件。加载链路曾用临时 12 三角形 OBJ 冒烟通过（`Assets3D: loaded 'selftest' meshes=1 materials=1 triangles=12 bounds=...`），验证后已删除；仓库不附带任何模型或模型授权素材。导入模型时请自行记录来源与许可。
+
+## 8. 碰撞与支撑的底层规则（v2.1，改关卡前先读）
+
+- **地面查询区分两种语义**：
+  - `World_GroundY(x,z,maxY,&found)`：只看 `role=floor` 的盒体顶面与楼梯坡面（脚底点）。用于出生点、拾取物落点、道具接地阴影等“找地面”的场景。
+  - `World_StandY(x,z,maxY,radius,&found)`：脚底圆范围内的最高支撑面，包括地板、楼梯、**所有 collide 盒体的顶面、实心道具顶面、关闭门的顶面**。用于玩家 / 敌人的移动、贴地与落地。
+- **移动 `World_TryStepMove(pos, dx,dz, radius, bodyHeight, stepUp)`**（玩家）/ `World_MoveActor`（敌人，始终贴地）：
+  - 用 `radius + 0.02` 的脚底圆求 `gy = StandY(..., pos.y + stepUp)`；
+  - 目标高度 `gy` 若比当前脚底低超过 `stepUp + 0.15`（玩家），只水平移动、不降低 `y` → 下一帧竖直物理接管下落（敌人版 allowFall=false 仍会贴着新地面）；
+  - 身体碰撞区间 `[gy + 0.04, gy + bodyHeight]`：低于一步高度的东西（自己的脚、低台阶）不挡路；高墙 / 高道具 / 关闭的门才挡。
+- **玩家竖直**：在地面时用 `StandY(..., pos.y + step + 0.01, radius + 0.02)` 贴合小落差（≤ `step+0.04`），且**不会在静止时被旁边平台抬高**；支撑消失 / 落差更大 → `onGround=false` 进入重力。空中上升检查 `World_CeilingHit`（底面阻挡），下落时 `StandY(..., pos.y+0.05, radius)` 碰到任何支撑面即落地。跳跃初速 5.3 m/s、重力 15 m/s²（最大跳高约 0.94 m）。
+- **道具作为碰撞体**：`solid:true` 的 Prop 是完整三维体：XZ 圆柱 / AABB 侧面挡人挡子弹；顶面参与 StandY（可站立 / 落地）；底面参与 CeilingHit（从下方顶头）；`hp>0` 时被子弹破坏后移除；不可破坏道具（`hp<=0`，如工作台、祭台、火盆）永远阻挡。`solid:false` 道具只有视觉（不挡路、不可站立）。
+- **tint 值范围**：`props.json` 的 `tint` 是 0..1（超出夹到 1）；`materials{}` 的 `tint` 允许略大于 1 做暖色提亮（shader 里是 float 乘数）。v2.1 修过 `PropTypeDef.tint > 1` 未夹取导致 `unsigned char` 溢出成亮蓝色的 bug——请遵守此约定。
+- **回归**：`STEP TEST dais`（矮台往返）、`STEP TEST stairs full`（石阶到高台全程往返）、`PROP TEST`（工作台顶面可站立 0.86 m、火盆挡人挡子弹且不可一步迈上）、`LEDGE TEST`（走出工作台边缘不被卡住、应下落）。改动 `World_StandY / TryStepAxisEx / World_MoveActor / Player_Update` 竖直段后务必重跑 `tools/run_autoshot.ps1`。

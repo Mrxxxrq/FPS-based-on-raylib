@@ -15,9 +15,10 @@
 |---|---|---|
 | `game.h` | 公共头：引擎上限、拾取物 / 敌人 / 武器 / 道具原型结构体、关卡 Brush/Door/Atmosphere 等结构、模块原型 | — |
 | `main.c` | 窗口 → `Assets_Load`（内部先 `Content_Load`）→ `Render_Init` → `Game_Init` → 帧循环（`Game_Update` / `Render_Frame` / `Game_DrawOverlay`）；`-DAUTOSHOT` 时改走 `AutoShot_Run` | `g_screenshotDir` |
-| `content.c` | 内容包加载（manifest → locale → weapons → pickups → loot → enemies → props → rules）；id 查找；`Loc_Get/Loc_Fmt`；`Content_ObjectiveText` | `g_weaponDefs[]`、`g_enemyDefs[]`、`g_pickupTypes[]`、`g_propTypes[]`、`g_lootTables[]`、`g_rules` |
+| `content.c` | 内容包加载（manifest → locale → weapons → pickups → loot → enemies → props → rules → models 注册表）；id 查找；`Loc_Get/Loc_Fmt`；`Content_ObjectiveText` | `g_weaponDefs[]`、`g_enemyDefs[]`、`g_pickupTypes[]`、`g_propTypes[]`、`g_lootTables[]`、`g_rules` |
+| `assets3d.c/.h` | 3D 模型资产导入接口：`Assets3D_LoadManifest` 解析 `defs/models.json`；`Assets3D_ValidatePath`（resource_dir.h 资源根 + 路径安全 + 格式白名单）；`Assets3D_Load` 懒加载 raylib Model + bounds；`Assets3D_DrawById` 按 pivot / yaw / scale 绘制；`Assets3D_Unload` | `s_models[64]`、`s_root` |
 | `json.c/.h` | 只读 JSON DOM 解析器（对象 / 数组 / 字符串 / 数字 / bool / null；`Json_Get/At/KeyAt/ValAt/Num/Str/Bool/NumArray/ReadFile`） | — |
-| `world.c` | `World_LoadLevel`（解析关卡）；几何碰撞与高度（`World_GroundY` / `World_TryStepMove` / `World_AirMove` / `World_BlockedAt3D`）；射线（`World_RaycastFull`）；动态门；寻路 `World_RebuildNav`；Mesh 构建与材质；门 / 道具 / 阴影绘制；光照 uniform `World_SetupShader`；区域名与数据访问器；道具破坏 | `g_props[]`、`g_torches[]`、`g_worldLights[]` |
+| `world.c` | `World_LoadLevel`（解析关卡）；几何碰撞与高度（`World_GroundY` 地面点查询 / `World_StandY` 脚底圆支撑查询 / `World_CeilingHit` / `World_TryStepMove` / `World_AirMove` / `World_BlockedAt3D`）；射线（`World_RaycastFull`）；动态门；寻路 `World_RebuildNav`；Mesh 构建与材质；门 / 道具 / 阴影绘制；光照 uniform `World_SetupShader`；区域名与数据访问器；道具破坏 | `g_props[]`、`g_torches[]`、`g_worldLights[]` |
 | `level.c` | 重开一局：`World_LoadLevel("levels/obsidian_keep.json")` → 实例化道具 → `World_RebuildNav` → 生成拾取物 / 敌人 → `Player_ResetForLevel`；加权掉落表 `Level_DropLootTable` | `g_props`、`g_propCount` |
 | `assets.c` | 21 张世界贴图 + **运行时法线贴图**（`MakeNormalMap`）、天空、字体、音效、着色器（world/prop/sprite/post/shadow）、共享 billboard 网格、低分辨率目标；`Content_Load("game.json")` 与 `SetWindowTitle` | `g_texWorld[]`、`g_texNormal[]`、`g_*Shader`、`g_target` |
 | `player.c` | 玩家移动（地面 `World_TryStepMove` / 空中 `World_AirMove` / 竖直贴地与落地）、武器状态机（`Player_RequestWeapon` / `UpdateWeapon` / `FireWeapon` / `ResolveFiring`）、视图模型、拾取、门交互、准星反馈 | `g_player` |
@@ -67,13 +68,25 @@ Render_Frame()                        [render.c]
 - `WorldLight { pos, color, radius, intensity, flicker, seed, current }`；`Torch { pos, scale, brazier, seed }` 只驱动火焰精灵。
 - 关卡数据访问器：`World_SpawnPos/Yaw`、`World_PropDefCount/At`、`World_PickupDefCount/At`、`World_EnemySpawnCount/At`、`World_LandmarkCount/At`、`World_Atmosphere`、`World_ZoneName`、`World_Door*`、`World_FindDoor`。
 
-### 4.2 高度与移动（全部 Y 轴感知）
-- `World_GroundY(x,z,maxY,&found)`：遍历 `role=floor` 的盒体（候选 `max.y`）与楼梯（候选连续坡面 `StairSurfaceY`），取 ≤ `maxY` 的最高者。
-- 玩家在地面：`World_TryStepMove(&pos, dx,dz, radius, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT)`（分轴；新脚下高度 `gy=GroundY(nx,nz,pos.y+stepUp)`；挡住身体 = `BlockedAt3D(nx,nz,radius, gy+0.04, gy+bodyHeight)`；允许一步迈上 ≤0.36 m；每帧贴地，走过坡面时 y 平滑变化；不允许直接跨下 >0.91 m 的落差）。
-- 玩家在空中：`World_AirMove` 只做身体区间阻挡；`Player_Update` 的竖直段：在地面时贴合脚下（否则 `onGround=false` 开始下落）；空中 `vy -= 15*dt`，当 `vy<=0 && ny<=gy` 落地（landKick + 落地声）。跳跃初速 5.3 m/s，最大跳高约 0.94 m。
-- 敌人：`World_MoveActor`（= `TryStepMove`，身高 1.86、可上 0.42 m 台阶）；`Enemy_Spawn` 会按脚下地面吸附 `pos.y`，所以圣所 BOSS 出生在 2.80 m。
-- 圆柱 vs AABB：`CylinderHitsBox`（最近点距离 < radius 且竖直区间重叠）；圆道具用径向距离。
-- `World_RebuildNav`：40×36 格心处 `GroundY → BlockedAt3D(0.30, gy+0.36, gy+1.80)`（含关闭的门与实心道具）；再按每扇关闭门的 `navCells[]` 标记阻断格。BFS、`World_InBounds`、`World_NavBlocked` 仍沿用 `CELL=2.2` 的格子。
+### 4.2 高度、支撑与移动（全部 Y 轴感知，v2.1 footprint 版）
+
+- **两个查询，语义不同**：
+  - `World_GroundY(x,z,maxY,&found)`：脚底**点**；只看 `role=floor` 盒体顶面与楼梯坡面。用于出生点、拾取物落点 / 掉落贴地、道具接地阴影、旧接口。不要用它做角色移动。
+  - `World_StandY(x,z,maxY,radius,&found)`：脚底**圆**（footprint）；地板 / 楼梯坡面 / 所有 `collide` 盒体顶面 / 实心道具顶面 / 关闭的门顶面都是候选支撑。用于玩家 / 敌人的移动、贴地与落地。盒体用最近点距离 ≤ radius；楼梯用圆心夹到楼梯包围盒后的表面高度（圆心在坡面内时就是中心处连续高度）。
+- **玩家地面移动**：`World_TryStepMove(&pos, dx,dz, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT)` → 内部分 `MoveBody(..., allowFall=true)`：
+  1. 每轴 `gy = World_StandY(nx,nz, pos.y+stepUp+0.001, radius+0.02)`（支撑圆比碰撞圆大 0.02m，保证支撑先于碰撞脱离）；
+  2. `drop = pos.y - gy`；若 `drop > stepUp + 0.15` → 只移动 x/z、不改 y（下一帧竖直物理接管下落）；否则 `pos.y = gy`（上台阶 / 下小落差）；
+  3. 身体阻挡：`World_BlockedAt3D(nx,nz,radius, gy+0.04, gy+bodyHeight)`。因为区间从新支撑面上方 4cm 起算，矮台阶 / 平台顶面（== gy）不会挡自己；高墙 / 高道具 / 关闭的门才会挡。
+  - 从 v2.0 的“中心点 GroundY + 平台侧面当墙挡”改为 footprint 后：上矮台脚底圆刚擦边就迈上；下矮台脚底圆完全离开平台前始终有支撑，平台侧面不再挡路（修掉必须跳一下的卡顿）。
+- **玩家空中移动**：`World_AirMove` 只用身体区间阻挡（不改 y）。
+- **玩家竖直**（`Player_Update`）：
+  - 在地面：`gy = StandY(x,z, pos.y+step+0.01, radius+0.02)`；仅当 `gy <= pos.y + 0.012` 才贴合（**静止时不会被旁边平台自动抬高**；上台阶只由 TryStepMove 完成）；`pos.y-gy ≤ step+0.04` 贴合小落差，否则 / 无支撑 → `onGround=false` 进入下落；
+  - 空中：`vy -= 15*dt`；上升时 `World_CeilingHit(x,z,radius, oldHead=pos.y+PLAYER_BODY_HEIGHT, newHead=ny+PLAYER_BODY_HEIGHT,&ceilY)` 撞到任何盒体 / 实心道具底面就停住上升（`vy=0`、夹到 ceilY-bodyHeight）；下落时 `gy = StandY(x,z, pos.y+0.05, radius)`，`vy<=0 && ny<=gy` 即落地（landKick + 落地声 + onGround）。跳跃初速 5.3 m/s，最大跳高约 0.94 m。
+  - 走出 0.86m 工作台：TryStepMove 让 x/z 离开、y 保持 0.86；竖直段 StandY 返回下方地面 0，落差 0.86>0.40 → onGround=false → 重力下落。`LEDGE TEST` 覆盖。
+- **敌人**：`World_MoveActor` = `MoveBody(..., 1.86, 0.42, allowFall=false)`：没有重力模拟，始终贴合查到的支撑（楼梯 / 矮台 / 道具顶）；`Enemy_Spawn` 仍用 `World_GroundY`（脚底点，地面）吸附出生高度（圣所 BOSS 2.80m）。
+- **实体碰撞**：`World_BlockedAt3D` 遍历 collide 盒体、关闭门、实心道具（盒 / 圆柱，`PropOverlapCylinder`）。v2.1 起实心道具也是完整三维体：侧面挡、顶面可站立（StandY）、底面可顶头（CeilingHit）、hp>0 时破坏后移除。
+- **道具类型**：`PropTypeDef` 的 `solid/shape/size` 决定碰撞；`brazier_base` 已 solid（含碗口高度 1.12*scale），工作台 / 祭台 / 石柱 / 木箱 / 油桶 / 长椅全部实心。`solid:false` 道具不碰撞不支撑（只有视觉）。
+- **寻路**：`World_RebuildNav` 不变：40×36 格心 `GroundY → BlockedAt3D(0.30, gy+0.36, gy+1.80)` + 关闭门的 `navCells[]`；现在实心火盆也会挡格子。
 
 ### 4.3 射线
 - `World_RaycastFull(o,d,maxDist,&WorldHit{hit,dist,normal,wall,propIndex,doorIndex})`：对所有 `collide` 盒体做 slab 求交（真实面法线）；`RayStairs` 用楼梯坡面平面方程 + 边界 / 高度约束；关闭的门用盒体；实心道具用 AABB（`RayBox`）或圆柱解析（法线 = 径向）。返回最近命中。
@@ -115,6 +128,17 @@ Render_Frame()                        [render.c]
 - `ContentRules g_rules` + `ObjectiveRule s_objectives[]`：`Content_ObjectiveText()` 依 `doorOpen → doorClosed → relicsAtLeast → dev flags → text` 判定；`game.h` 的 `Game_ObjectiveText` 直接返回它。`gateRequiresRelics` 用于 `UpdateInteraction` 与交互消息；`allRelicsMessageKey` 是集齐遗物的播报文案。
 - locale：`Loc_Get(key)` 线性查 `s_locKeys/Vals`；`Loc_Fmt(key, "name", val, …, NULL)` 复制到 8 个轮转 1024 字节缓冲并替换 `{token}`；`Loc_Get` 缺失时返回 key 本身便于发现漏配。
 
+### 5.1 3D 模型资产导入接口（assets3d，v2.1 新增）
+
+- 资源：`resources/defs/models.json` 的 `models{ id: { file, scale?, pivot?, preload? } }`；`game.json → "models"` 指向它。当前 `models` 为空（未导入任何模型）。
+- 加载：`Content_Load` 末尾（GL 上下文已就绪）调用 `Assets3D_LoadManifest(modelsPath)`；解析每条、做格式与路径校验，失败条目保留 `error` 并 WARNING，不拖垮游戏；`preload:true` 的会立即 `LoadModel`，其余第一次 `Assets3D_Load/DrawById` 时懒加载。`Content_Unload` → `Assets3D_Unload()` 释放全部已加载 Model。
+- 路径：`assets3d.c` include `resource_dir.h`；若 cwd 不是 resources（没有 game.json & defs/）则兜底 `SearchAndSetResourceDir("resources")`；`s_root` 记录绝对路径。`NormalizeAssetPath` 拒绝空路径 / 控制字符 / 冒号 / 绝对路径 / 盘符 / `.`/`..`/空段 / 缺扩展名 / 不支持格式（白名单 glb,gltf,obj,iqm,m3d,vox）；`Assets3D_ValidatePath` 还要求 `s_root/file` 存在。
+- 加载成功：`Model m=LoadModel(file)`；要求 `m.meshCount>0 && m.meshes`；`GetModelBoundingBox(m)` 后按 `importScale` & `pivot` 存储 `bounds`（`bounds = (bb - pivot)*scale`）；日志 `Assets3D: loaded '<id>' meshes=… materials=… triangles=… bounds=…`。
+- 绘制：`Assets3D_DrawById(index, position, yawDeg, scale, tint)`：`s=importScale*scale`；摆放位置补偿 `position + R_y(yaw) * (-pivot*s)`；`DrawModelEx(model,pos,{0,1,0},yawDeg,{s,s,s},tint)`。导入模型目前使用 raylib 自带材质 / shader，**不接入本项目 world/prop 动态光照**（见 CONTENT_GUIDE §7.5）。
+- 道具接入：`PropTypeDef { modelId, modelIndex, modelYawDeg, modelScale }`；`props.json` 原型写 `"model":"<id>"`。`World_DrawProps` 若 `p->type` 的原型 `modelIndex>=0` 则先尝试 `Assets3D_DrawById(...)`，成功就跳过内置方块 / 圆柱；失败（或找不到 id）记录警告并自动回退内置外观。碰撞 / 支撑 / 射线仍由道具原型的 shape/solid/size 负责。`Prop.type` 字段即原型下标（v2.1 加入）。
+- 自检：`autoshot` 的 `ASSET3D TEST`，检查注册表为空、`Assets3D_ResourceRoot()` 非空、坏扩展 / `..` / 盘符绝对路径 / 缺失文件 / 未知 id 全被拒。
+- 注意：raylib 6.5 `LoadModel` 支持 OBJ / IQM / glTF+GLB / VOX / M3D，不支持 FBX / DAE / STL；GLTF 外部 `.bin`/贴图要一起放在 resources 下；建议 GLB。`importScale` 不能 ≤0（回落到 1）。
+
 ## 6. 构建 / 运行 / 回归
 
 ```powershell
@@ -126,9 +150,15 @@ python tools/import_castle_v1.py           # 仅迁移溯源：从 tools/legacy/
 
 `tools/run_autoshot.ps1` 直接调用 `gcc -O2 -std=c17 -DAUTOSHOT -DPLATFORM_DESKTOP -DGRAPHICS_API_OPENGL_33 -D_WIN32 -Isrc -Ibuild/external/raylib-master/src src/*.c bin/Release/raylib.lib -lwinmm -lgdi32 -lopengl32 -o bin/Release/FPS_autoshot.exe`。它依赖已构建好的 `bin/Release/raylib.lib`。
 
-自动截图节点（15 张）：01 标题 / 02 出生 / 03 大厅战斗（矮台）/ 04 大厅侧视 / 05 霰弹枪火光 / 06 军械库 / 07 礼拜堂 / 08 圣所石阶（玩家站在阶底，HUD 显示「圣所石阶」）/ 09 圣所高台（`ShotPlace` 自动落到 2.80 m，BOSS 在台上）/ 10 暂停 / 11 帮助 / 12 阵亡 / 13 胜利 / 14 木门交互提示 / 15 木门半开（推进 32 帧门动画）。`shot_08` 前调用 `World_OpenDoor(World_FindDoor("gate"))` 并推进 150 帧升闸。
+自动截图节点（16 张）：01 标题 / 02 出生 / 03 大厅战斗（矮台）/ 04 大厅侧视 / 05 霰弹枪火光 / 06 军械库 / 07 礼拜堂 / 08 圣所石阶（玩家站在阶底，HUD 显示「圣所石阶」）/ 09 圣所高台（`ShotPlace` 自动落到 2.80 m，BOSS 在台上）/ 10 暂停 / 11 帮助 / 12 阵亡 / 13 胜利 / 14 木门交互提示 / 15 木门半开（推进 32 帧门动画）/ 16 大厅火盆近景（验证实心火盆落地、材质与阴影）。`shot_08` 前调用 `World_OpenDoor(World_FindDoor("gate"))` 并推进 150 帧升闸。
 交互回归：front_door / armory_door / chapel_door / gate 的提示 kind 与 `World_DoorIsOpen` / `World_DoorIsClosed`；`World_MoveActor` 穿门测试；gate 用 `sigils=0`（kind 2 锁定、保持关闭）→ `sigils=3`（kind 3 可开）验证。
 `HEIGHT TEST`：探针从 `(42.9, 0, 25.6)` 向北走 62×0.1 m → 期望 `(42.90, 2.04, 19.40)`（坡面中段，`onRamp=1, rampFree=1`），平台 `World_GroundY(42.9, 14.08, 20)=2.80`，BOSS 在 2.8 m。
+v2.1 追加回归（全部通过）：
+- `STEP TEST dais`：`World_TryStepMove`（玩家参数）从 `(44,0,47)` 向北 80×0.1 m 到矮台上（y=0.235），再向南 80 步回地面（y=0）；`upOk=1 downOk=1 endZ=47.00`。
+- `STEP TEST stairs full`：同法从门槛 `(42.9,0,25.6)` 向北 120 步到平台（`topY=2.800, topZ=13.60, peakY=2.800`），再向南 140 步回大厅（`backY=0.000, backZ=27.60`）；`upOk=1 downOk=1`。
+- `PROP TEST`：`benchFound=1 benchTop=0.86`（`StandY` 命中实心工作台顶面）；`brazierBlocks=1 brazierRay=1 brazierNotSteppable=1`（实心火盆挡人 / 挡子弹、不能一步迈上）。
+- `LEDGE TEST`：从 0.86m 工作台顶用 `World_TryStepMove` 走 24×0.1 m 离开（`movedAll=1`、`keptY=0.86`、`floorBelow=0.00`、`wouldFall=1`）。
+- `ASSET3D TEST`：`registered=0 rootOk=1 extRejected=1 traversalRejected=1 absoluteRejected=1 missingRejected=1 unknownRejected=1 formats=glb, gltf, obj, iqm, m3d, vox`。另用临时 `_selftest.obj`（12 三角形立方体）设 `preload:true` 实测加载成功（`meshes=1 materials=1 triangles=12 bounds=(-0.50..0.50, 0.00..1.00, -0.50..0.50)`），随后删除该模型并恢复空注册表。
 
 ## 7. 本次 v2 的关键坑（后人勿踩）
 
@@ -143,11 +173,16 @@ python tools/import_castle_v1.py           # 仅迁移溯源：从 tools/legacy/
 9. 引擎里仍有 `g_rules.relicRequired` 与 `rules.json → objectives[ifRelicsAtLeast]` 两处 3；改遗物数量时两者都要改（内容一致性由内容作者负责）。
 10. 生成器 `tools/import_castle_v1.py` 会重新写出整个 `obsidian_keep.json`；迁移完成后请直接手改 JSON，不要再跑生成器（或先把手改同步进生成器）。旧 `resources/maps/castle.map` 已不再被代码读取，运行时不依赖它。
 11. `Font` 码点预算：`BuildGlyphList` 上限 1024（含 ASCII）。`tools/update_glyphs.py` 只扫描 C 字符串字面量与 JSON 值，当前约 380 个字形（281 个非 ASCII + ASCII 95 个）；**不要把 `comment` 字段 / 注释里的汉字也加进去**，旧做法在 v2 一度膨胀到 1053 导致 1021/1024 缺字警告。
-12. 本地测试截图里若出现旧 `shot_03_courtyard.png` 等名字，是历史残留（`screenshots/` 被 gitignore）；`tools/run_autoshot.ps1` 只会覆盖当前 15 个文件名，必要时手动清理。
+12. 本地测试截图里若出现旧 `shot_03_courtyard.png` 等名字，是历史残留（`screenshots/` 被 gitignore）；`tools/run_autoshot.ps1` 只覆盖当前 16 个文件名，必要时手动清理。
+13. **脚底支撑必须用脚底圆（`World_StandY`），不要退回脚底点 `World_GroundY`**：点查询会导致“上台被侧面挡、下台被旧平台侧面挡、静止时被旁边平台弹起”等 v2.0 的老问题。`StandY` 的 radius 传 `碰撞半径+0.02`（支撑先于碰撞脱开）。`World_GroundY` 只用于找地面（出生 / 掉落 / 阴影）。
+14. `World_StandY` 会把**所有 collide 盒体顶面**当支撑（含天花板顶面），所以测试或逻辑里如果想查“所在楼层的支撑”，`maxY` 要传脚底 + 步高（或跳跃高度），不能随手传 5.0 这样的大值（会选到 4.95 的天花板顶面——`PROP TEST` 起初就踩了这个坑，改成 1.2 后得到正确 benchTop=0.86）。
+15. 道具 `tint` 规范是 0..1；`LoadPropTypes` / `LoadProps` 已夹取。想提亮材质请用 `materials{}.tint`（float 可 >1）或 `emissive`，不要给 `props.json` 的 tint 写 >1：v2.1 曾因 `unsigned char` 转换未夹取而把火盆渲染成亮蓝紫色。
+16. `Prop.type` 是 v2.1 才补上的运行时字段（原型下标）；新代码判断道具原型请使用它（或 `g_propTypes[p->type]`），不要按 material / size 猜种类。
+17. `assets3d` 的路径都是相对 resources 根；`LoadModel` 需要 GL 上下文，`Assets3D_LoadManifest` 只能在 `InitWindow` 之后（当前在 `Content_Load` 内，已满足）。`Assets3D_Unload` 必须在 `CloseWindow` 前调用（`Content_Unload` 链已做）。
 
 ## 8. 已知限制 / 可继续做的方向
 
-- **几何类型**：只有 AABB 盒体与四方向参数化楼梯；没有任意多边形、曲面、自由斜面；多楼层重叠可以画但寻路（单层 40×36 格）与地面 / 碰撞能处理任意 Y（地面查询），敌人 BFS 不区分楼层高度，只适用于当前“楼梯相连”的布局。
+- **几何类型**：世界静态几何仍只有 AABB 盒体与四方向参数化楼梯；没有任意多边形、曲面、自由斜面；多楼层重叠可以画但寻路（单层 40×36 格），敌人 BFS 不区分楼层高度，只适用于当前“楼梯相连”的布局。**导入的 3D 模型**已可通过 `assets3d` 作为道具外观使用（碰撞 / 支撑用道具原型近似），但尚未接入世界动态光照与网格级碰撞（详见 CONTENT_GUIDE §7.5）。
 - **光照**：无阴影贴图 / 无全局光照；窗口光没有真实体积光柱；冷色主光是无方向衰减的“天窗 / 月光”效果。下一步可在 rlgl 层加 shadow-map FBO + depth 纹理（`rlLoadFramebuffer / rlLoadTextureDepth / rlFramebufferAttach` 可用），或做 SSAO。
 - **拾取物 / 道具**：效果类型为 5 种固定枚举；新增效果（例如钥匙、爆炸桶、临时增益）需要扩展 `PickupEffect` 与 `Player_Pickup` 的通用分支，再在 JSON 中引用。
 - **敌人动画**：图集固定 8×7 选帧规则（8 方向 × 状态行）；换皮可，换动画布局需要改 `Enemy_GetFrame`。

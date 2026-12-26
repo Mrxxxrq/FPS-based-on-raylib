@@ -277,4 +277,116 @@ void AutoShot_Run(void)
         TraceLog(LOG_INFO, "HEIGHT TEST: hallY=%.2f rampPos=(%.2f,%.2f,%.2f) onRamp=%d rampFree=%d plateauY=%.2f plateauFound=%d bossOnPlateau=%d",
                  hallY, heightWalker.x, heightWalker.y, heightWalker.z, (int)onRamp, (int)!blockedOnRamp, plateauY, (int)plateauFound, (int)enemyOnPlateau);
     }
+
+    /* ---- v2.1 generic collision regressions -------------------------------------------
+     * These test the shared World_StandY / TryStepAxisEx / World_CeilingHit machinery, not
+     * level-specific hacks: walking up / down the hall dais, a full staircase round trip,
+     * standing on a solid prop top, and solid brazier blocking + bullet hits. */
+    {
+        /* A) great-hall dais: walk straight up and straight back down without jumping */
+        Vector3 dw = { 44.0f, 0.0f, 47.0f };
+        bool upOk = true, downOk = true;
+        for (int i = 0; i < 80; i++) {
+            float oldZ = dw.z;
+            World_TryStepMove(&dw, 0.0f, -0.1f, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT);
+            if (dw.z > oldZ - 0.09f) upOk = false;
+        }
+        float daisTopY = dw.y;
+        for (int i = 0; i < 80; i++) {
+            float oldZ = dw.z;
+            World_TryStepMove(&dw, 0.0f, 0.1f, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT);
+            if (dw.z < oldZ + 0.09f) downOk = false;
+        }
+        TraceLog(LOG_INFO, "STEP TEST dais: upY=%.3f downY=%.3f endZ=%.2f upOk=%d downOk=%d",
+                 daisTopY, dw.y, dw.z, (int)upOk, (int)downOk);
+    }
+    {
+        /* B) full staircase round trip: threshold -> ramp -> plateau -> ramp -> hall */
+        Vector3 sw = { 19.5f * CELL, 0.0f, 25.6f };
+        bool upOk = true, downOk = true;
+        float peak = 0.0f;
+        for (int i = 0; i < 120; i++) {
+            float oldZ = sw.z;
+            World_TryStepMove(&sw, 0.0f, -0.1f, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT);
+            if (sw.z > oldZ - 0.09f) upOk = false;
+            if (sw.y > peak) peak = sw.y;
+        }
+        float topY = sw.y, topZ = sw.z;
+        for (int i = 0; i < 140; i++) {
+            float oldZ = sw.z;
+            World_TryStepMove(&sw, 0.0f, 0.1f, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT);
+            if (sw.z < oldZ + 0.09f) downOk = false;
+        }
+        TraceLog(LOG_INFO, "STEP TEST stairs full: topY=%.3f topZ=%.2f peakY=%.3f backY=%.3f backZ=%.2f upOk=%d downOk=%d",
+                 topY, topZ, peak, sw.y, sw.z, (int)upOk, (int)downOk);
+    }
+    {
+        /* C) solid props are real 3D bodies: bench top standable, brazier blocks movement & rays */
+        int benchIdx = Content_FindPropType("gunsmith_bench");
+        int brazierIdx = Content_FindPropType("brazier_base");
+        bool benchFound = false, brazierChecked = false, brazierBlocks = false, brazierRay = false, brazierNotSteppable = false;
+        float benchTop = -1.0f;
+        for (int i = 0; i < g_propCount; i++) {
+            const Prop *p = &g_props[i];
+            if (p->type == benchIdx && !benchFound) {
+                benchFound = true;
+                bool f = false;
+                benchTop = World_StandY(p->pos.x, p->pos.z, 1.2f, 0.25f, &f);   /* as if standing on the armory floor */
+                if (!f) benchTop = -1.0f;
+            }
+            if (p->type == brazierIdx && !brazierChecked) {
+                brazierChecked = true;
+                brazierBlocks = World_BlockedAt3D(p->pos.x, p->pos.z, 0.30f, 0.10f, p->pos.y + p->size.y - 0.05f);
+                WorldHit h;
+                Vector3 o = { p->pos.x, p->pos.y + 0.6f, p->pos.z + 2.5f };
+                World_RaycastFull(o, (Vector3){ 0.0f, 0.0f, -1.0f }, 5.0f, &h);
+                brazierRay = h.hit && h.propIndex == i;
+                bool f = false;
+                float reachable = World_StandY(p->pos.x, p->pos.z, 0.36f, 0.30f, &f);   /* from ground: only the floor is ≤ step height */
+                brazierNotSteppable = f && reachable <= 0.36f;
+            }
+        }
+        TraceLog(LOG_INFO, "PROP TEST: benchFound=%d benchTop=%.2f brazierBlocks=%d brazierRay=%d brazierNotSteppable=%d",
+                 (int)benchFound, benchTop, (int)brazierBlocks, (int)brazierRay, (int)brazierNotSteppable);
+        if (benchFound && benchTop > 0.3f) {
+            /* Player-style step move (allowFall=true): walking off a tall prop top must not be
+             * blocked by its side; y stays at the ledge height so the vertical physics can fall. */
+            Vector3 lw = { 0 };
+            for (int i = 0; i < g_propCount; i++) {
+                if (g_props[i].type == benchIdx) { lw = g_props[i].pos; lw.y = benchTop; break; }
+            }
+            bool movedAll = true;
+            for (int i = 0; i < 24; i++) {
+                float ox = lw.x;
+                if (!World_TryStepMove(&lw, 0.1f, 0.0f, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT) || lw.x < ox + 0.09f) movedAll = false;
+            }
+            bool below = false;
+            float floorBelow = World_StandY(lw.x, lw.z, lw.y + 0.05f, PLAYER_RADIUS, &below);
+            bool wouldFall = movedAll && fabsf(lw.y - benchTop) < 0.02f && below && floorBelow < 0.4f;
+            TraceLog(LOG_INFO, "LEDGE TEST: offBenchX=%.2f keptY=%.2f floorBelow=%.2f movedAll=%d wouldFall=%d",
+                     lw.x, lw.y, floorBelow, (int)movedAll, (int)wouldFall);
+        }
+    }
+    {
+        /* D) 3D model import interface (assets3d): registry is empty for now, but validation
+         * must reject unsupported extensions, absolute paths, traversal and missing files. */
+        char why[160] = "";
+        int registered = Assets3D_Count();
+        bool rootOk = Assets3D_ResourceRoot()[0] != 0;
+        bool extRejected = !Assets3D_ValidatePath("levels/obsidian_keep.json", why, sizeof(why));
+        bool traversalRejected = !Assets3D_ValidatePath("../game.json", why, sizeof(why));
+        bool absoluteRejected = !Assets3D_ValidatePath("C:/Windows/win.ini", why, sizeof(why));
+        bool missingRejected = !Assets3D_ValidatePath("models/does_not_exist.glb", why, sizeof(why));
+        bool unknownRejected = Assets3D_Find("no_such_model") == NULL;
+        TraceLog(LOG_INFO, "ASSET3D TEST: registered=%d rootOk=%d extRejected=%d traversalRejected=%d absoluteRejected=%d missingRejected=%d unknownRejected=%d formats=%s",
+                 registered, (int)rootOk, (int)extRejected, (int)traversalRejected, (int)absoluteRejected,
+                 (int)missingRejected, (int)unknownRejected, Assets3D_SupportedFormats());
+    }
+
+    /* 16 - close-up of a great-hall corner brazier: solid body, grounded and shadowed */
+    for (int i = 0; i < MAX_ENEMIES; i++) g_enemies[i].active = false;   /* clean showcase frame */
+    for (int i = 0; i < MAX_MESSAGES; i++) g_messages[i].life = 0.0f;
+    g_player.hurtFlash = 0.0f; g_player.health = 100.0f;
+    ShotPlace(19.2f, 21.25f, -95.0f, -6.0f);
+    ShotRender(3, "shot_16_hall_brazier.png");
 }

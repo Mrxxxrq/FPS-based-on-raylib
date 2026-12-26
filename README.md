@@ -60,6 +60,7 @@ resources/game.json                 入口清单
  ├─ defs/props.json                 道具原型：形状、材质、尺寸、色调、耐久、受击材质、掉落表…
  ├─ defs/loot.json                  加权掉落表（支持 ifOwnedWeapon 条件与 offset）
  ├─ defs/rules.json                 开局生命/护甲/装备、遗物需求、铁闸需求、目标提示规则
+ ├─ defs/models.json               3D 模型资产注册表（接口已就绪；当前 models 为空）
  └─ locale/zh-CN.json               菜单 / HUD / 帮助 / 提示 / 结算 / 开发者面板全部文案模板
 ```
 
@@ -70,6 +71,18 @@ resources/game.json                 入口清单
 - **规则**：`rules.json` 的 `relicRequired / gateRequiresRelics / startLoadout / startWeapon / objectives[]` 驱动开局、铁闸解锁、目标条（`Game_ObjectiveText` 现在只是 `Content_ObjectiveText` 的薄包装）。
 - **UI 文案**全部迁入 `locale/zh-CN.json`（模板支持 `{name}` 占位符，`Loc_Fmt` 替换）；`tools/update_glyphs.py` 会从 C 字符串字面量与 JSON 文案值中收集用字，刷新 `resources/fonts/ui_glyphs.txt`（当前约 380 个字形，无缺字警告）。
 - 世界贴图（`g_texWorld[]` / `g_texNormal[]`）仍由 `assets.c` 按引擎材质槽位加载，关卡 `materials{}` 通过贴图名引用；引擎共享着色器、字体、音效与粒子贴图属于引擎资产层。
+
+## v2.1：底层碰撞修复 & 3D 模型导入接口
+
+- **边缘卡顿（底层修复，不是关卡补丁）**：新增脚底圆柱范围（footprint-aware）的支撑查询 `World_StandY`：地板、楼梯连续坡面、**所有实心盒体顶面、实心道具顶面**都算支撑。`World_TryStepMove` 用脚底圆而不是脚底点检测边缘：
+  - 上矮台 / 台阶：脚底圆一碰到平台边缘，平台顶面就成为候选（≤ `stepUp` 自动迈上）；
+  - 下矮台 / 台阶：脚底圆完全离开平台前一直保持平台高度，不会被平台侧面挡住；
+  - 走下较高的道具（木箱 / 长椅）时不被边缘卡住，而是水平移出、保持高度并由重力接管下落（`LEDGE TEST: movedAll=1 wouldFall=1`）。
+- **跳跃 / 道具碰撞**：`World_StandY` 把实心道具顶部纳入落脚面 → 跳上军械库工作台（`benchTop=0.86`）等实心道具能正常站住，不再沉入模型内部；`World_CeilingHit` 补上头部上升时的底面（顶头）碰撞。实心道具 / 盒体 / 门的侧面、顶面、底面现在使用同一套通用查询。
+- **火盆不再是可穿过的布景**：`brazier_base` 原型改为 solid，碰撞体延伸到火盆碗口（约 1.25 m），可挡人、挡子弹、进入寻路；新增暖色 `brazier_stone` 材质并修正了 `tint > 1` 写入 `unsigned char` 时溢出成蓝色的底层颜色 bug，火盆现在有接地阴影、不再看起来悬空。壁挂火把仍是装饰性的贴墙精灵（不参与碰撞）。
+- **3D 模型资产导入接口（已就绪，当前未导入任何模型）**：新增 [src/assets3d.h](src/assets3d.h) / [src/assets3d.c](src/assets3d.c) 与 [resources/defs/models.json](resources/defs/models.json)。基于 `resource_dir.h` 的 `resources/` 根目录约定做路径归一化与安全校验（拒绝绝对路径、盘符、`..`、不支持扩展名、缺失文件），支持 raylib 6.5 可读的 **`.glb / .gltf / .obj / .iqm / .m3d / .vox`**（推荐自包含贴图的 `.glb`；FBX / DAE / STL 先转换）。`Assets3D_LoadManifest / ValidatePath / Load / Draw` 负责注册表、懒加载、包围盒与绘制；在 `props.json` 给原型写 `"model": "<id>"` 即可用导入模型替换道具外观，碰撞仍由通用道具 `solid/shape/size` 负责（失败自动回退到内置方块 / 圆柱）。接口边界见 [CONTENT_GUIDE.md](resources/CONTENT_GUIDE.md)：导入模型暂由 raylib 自带材质绘制，接入世界实时光照与网格级碰撞是导入真实素材时的下一步。
+
+![大厅火盆近景（v2.1：实心石材火盆落地、带接地阴影，可挡人挡子弹）](docs/screenshots/brazier.png)
 
 ## 玩法一览
 
@@ -112,7 +125,7 @@ mingw32-make config=release_x64 FPS
 # 产物：bin/Release/FPS.exe
 ```
 
-`FPS.make` 已手工补入新增的 `src/json.c` 与 `src/content.c` 的对象规则；`build/premake5.lua` 用通配符 `../src/**.c`，若用 premake 重新生成工程也会自动包含它们。
+`FPS.make` 已手工补入新增的 `src/json.c`、`src/content.c` 与 `src/assets3d.c` 的对象规则；`build/premake5.lua` 用通配符 `../src/**.c`，若用 premake 重新生成工程也会自动包含它们。
 
 **重新生成工程文件（Visual Studio / 可选）**
 
@@ -125,7 +138,7 @@ build-VisualStudio2022.bat :: 生成 build/ 下 .sln
 
 ## 自动回归与截图验收
 
-`src/autoshot.c` 仅在 `-DAUTOSHOT` 构建时链接：它走完整流程并截 15 张图到 `screenshots/shot_*.png`，同时把断言写入日志。仓库带一个开发者脚本：
+`src/autoshot.c` 仅在 `-DAUTOSHOT` 构建时链接：它走完整流程并截 16 张图到 `screenshots/shot_*.png`（含一张火盆近景 `shot_16_hall_brazier.png`），同时把断言写入日志。仓库带一个开发者脚本：
 
 ```powershell
 powershell -File tools/run_autoshot.ps1
@@ -140,9 +153,14 @@ INTERACT TEST armory door: door=1 opened=1
 INTERACT TEST chapel door: door=2 opened=1
 INTERACT TEST gate: lockedKind=2 staysShut=1 unlockedKind=3 opened=1
 HEIGHT TEST: hallY=0.00 rampPos=(42.90,2.04,19.40) onRamp=1 rampFree=1 plateauY=2.80 plateauFound=1 bossOnPlateau=1
+STEP TEST dais: upY=0.235 downY=0.000 endZ=47.00 upOk=1 downOk=1
+STEP TEST stairs full: topY=2.800 topZ=13.60 peakY=2.800 backY=0.000 backZ=27.60 upOk=1 downOk=1
+PROP TEST: benchFound=1 benchTop=0.86 brazierBlocks=1 brazierRay=1 brazierNotSteppable=1
+LEDGE TEST: offBenchX=16.70 keptY=0.86 floorBelow=0.00 movedAll=1 wouldFall=1
+ASSET3D TEST: registered=0 rootOk=1 extRejected=1 traversalRejected=1 absoluteRejected=1 missingRejected=1 unknownRejected=1 formats=glb, gltf, obj, iqm, m3d, vox
 ```
 
-`HEIGHT TEST` 用 `World_MoveActor` 把探针从大厅沿楼梯走到坡面中段，验证地面高度连续上升到 2.04 m、坡面无阻挡、圣所平台顶面 2.80 m、BOSS 出生在平台上。
+`HEIGHT TEST` 用 `World_MoveActor` 把探针从大厅沿楼梯走到坡面中段，验证地面高度连续上升到 2.04 m、坡面无阻挡、圣所平台顶面 2.80 m、BOSS 出生在平台上。`STEP TEST dais / stairs full` 改用玩家真实的 `World_TryStepMove` 全程直上直下（不跳）——矮台上下各 80 步、石阶到高台往返 260 步全部成功且终点高度正确。`PROP TEST / LEDGE TEST` 验证实心道具顶部可站立、火盆挡人挡子弹、走出工作台边缘不会被卡住而会下落。`ASSET3D TEST` 验证模型注册表为空、资源根正确、路径校验拒绝扩展名 / 越界 / 绝对路径 / 缺失文件；接口加载链路另用临时 OBJ 做过一次冒烟（日志 `Assets3D: loaded 'selftest' meshes=1 materials=1 triangles=12`），测试后已删除，仓库不附带模型。
 
 ## 目录结构
 
@@ -152,6 +170,7 @@ FPS/
 │  ├─ main.c                   入口：窗口 / 资源定位 / 主循环
 │  ├─ game.h                   共享类型、引擎上限、内容包结构体、模块原型
 │  ├─ content.c                内容包加载器（manifest → 武器/敌人/拾取/道具/掉落/规则/文案）
+│  ├─ assets3d.c / assets3d.h  3D 模型资产导入接口（models.json 注册 / 路径校验 / 懒加载 / 绘制）
 │  ├─ json.c / json.h          零依赖只读 JSON DOM 解析器
 │  ├─ world.c                  v2 世界：几何 / 碰撞与高度 / 射线 / 动态门 / 寻路 / 光照 / 网格 / 阴影 / 道具
 │  ├─ level.c                  关卡实例化（道具、拾取物、敌人）与加权掉落表解释器
@@ -168,7 +187,7 @@ FPS/
 ├─ resources/                  运行时资源（内容包 + 引擎素材）
 │  ├─ game.json                内容包入口清单
 │  ├─ levels/obsidian_keep.json  v2 关卡（唯一关卡数据源）
-│  ├─ defs/                    weapons / enemies / pickups / props / loot / rules
+│  ├─ defs/                    weapons / enemies / pickups / props / loot / rules / models
 │  ├─ locale/zh-CN.json        界面与提示文案
 │  ├─ shaders/                 world / prop / sprite / post / shadow 着色器
 │  ├─ textures/ sprites/ ui/ sky/ fonts/ audio/ weapon/  美术与声音素材（见各 SOURCES.md）

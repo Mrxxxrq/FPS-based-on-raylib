@@ -828,6 +828,8 @@ void Player_Update(float dt)
     if (s_emptyMsgTimer > 0.0f) s_emptyMsgTimer -= dt;
     p->viewKick *= expf(-13.0f * dt);
     p->landKick *= expf(-9.0f * dt);
+    p->stepOffsetY *= expf(-14.0f * dt);
+    if (fabsf(p->stepOffsetY) < 0.0005f) p->stepOffsetY = 0.0f;
     p->shake *= expf(-4.2f * dt);
     if (p->shake < 0.002f) p->shake = 0.0f;
 
@@ -874,12 +876,14 @@ void Player_Update(float dt)
     /* X/Z 分轴移动。在地面：World_TryStepMove 允许迈上 ≤0.36 m 的台阶并贴地
      * （楼梯坡面因此能平滑走上去）；在空中：World_AirMove 只做身体区间阻挡。 */
     if (p->onGround) {
+        float yBeforeStep = p->pos.y;
         if (fabsf(p->vx) > 1e-5f) {
             if (!World_TryStepMove(&p->pos, p->vx * dt, 0.0f, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT)) p->vx = 0.0f;
         }
         if (fabsf(p->vz) > 1e-5f) {
             if (!World_TryStepMove(&p->pos, 0.0f, p->vz * dt, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT)) p->vz = 0.0f;
         }
+        p->stepOffsetY = ClampF(p->stepOffsetY - (p->pos.y - yBeforeStep), -0.45f, 0.45f);
     } else {
         if (fabsf(p->vx) > 1e-5f) {
             if (!World_AirMove(&p->pos, p->vx * dt, 0.0f, PLAYER_RADIUS, PLAYER_BODY_HEIGHT)) p->vx = 0.0f;
@@ -896,14 +900,22 @@ void Player_Update(float dt)
         Assets_PlaySfxPitch(StepSoundAt(p, rand() % 4), 0.42f, 0.84f);
     }
 
-    /* 竖直方向：站在地面时贴合脚下可行走面（楼梯坡面逐帧变化）；走下高台沿
-     * 本帧的支撑面时换算重力下落；下落穿过地面高度时落地。 */
+    /* 竖直方向（通用支撑查询 World_StandY：地板 / 楼梯坡面 / 实心盒顶 / 实心道具顶）：
+     *   · 在地面：脚底圆仍有支撑就贴合它（下矮台 / 下小台阶）；
+     *             支撑消失且落差较大（如走下木箱 / 长椅）→ 转为下落，由重力接管；
+     *   · 在空中：上升时检查头顶（World_CeilingHit），下落时脚底圆碰到任何支撑面即落地。 */
     if (p->onGround) {
         bool gf = false;
-        float gy = World_GroundY(p->pos.x, p->pos.z, p->pos.y + PLAYER_STEP_HEIGHT + 0.01f, &gf);
-        if (gf && p->pos.y - gy <= 0.9f) {
+        float gy = World_StandY(p->pos.x, p->pos.z, p->pos.y + PLAYER_STEP_HEIGHT + 0.01f, PLAYER_RADIUS + 0.02f, &gf);
+        if (gf && gy <= p->pos.y + 0.012f && p->pos.y - gy <= PLAYER_STEP_HEIGHT + 0.04f) {
+            /* follow small drops / slopes; never climb while standing still — stepping UP is
+             * only done by World_TryStepMove, so touching a 0.22 m dais edge with your
+             * collision circle does not lift you unless you actually move onto it. */
+            p->stepOffsetY = ClampF(p->stepOffsetY - (gy - p->pos.y), -0.45f, 0.45f);
             p->pos.y = gy;
             p->vy = 0.0f;
+        } else if (gf && gy > p->pos.y + 0.012f) {
+            p->vy = 0.0f;   /* remain at current ground level; TryStepMove handles step-up */
         } else {
             p->onGround = false;   /* stepped off a ledge: start falling */
         }
@@ -911,8 +923,18 @@ void Player_Update(float dt)
     if (!p->onGround) {
         p->vy -= 15.0f * dt;
         float ny = p->pos.y + p->vy * dt;
+        if (p->vy > 0.0f) {
+            float ceilY = 0.0f;
+            float oldHead = p->pos.y + PLAYER_BODY_HEIGHT;
+            float newHead = ny + PLAYER_BODY_HEIGHT;
+            if (World_CeilingHit(p->pos.x, p->pos.z, PLAYER_RADIUS, oldHead, newHead, &ceilY)) {
+                if (ceilY - PLAYER_BODY_HEIGHT > p->pos.y) ny = ceilY - PLAYER_BODY_HEIGHT;
+                else ny = p->pos.y;
+                p->vy = 0.0f;   /* head bump: stop rising, gravity takes over next frame */
+            }
+        }
         bool gf = false;
-        float gy = World_GroundY(p->pos.x, p->pos.z, p->pos.y + 0.05f, &gf);
+        float gy = World_StandY(p->pos.x, p->pos.z, p->pos.y + 0.05f, PLAYER_RADIUS, &gf);
         if (p->vy <= 0.0f && gf && ny <= gy) {
             p->landKick = ClampF(fabsf(p->vy) * 0.022f, 0.03f, 0.20f) + 0.04f;
             Assets_PlaySfxPitch(StepSoundAt(p, rand() % 4), 0.55f, 0.84f);
@@ -1027,7 +1049,7 @@ Camera3D Player_GetCamera(void)
 
     Camera3D cam;
     memset(&cam, 0, sizeof(cam));
-    cam.position = (Vector3){ p->pos.x, p->pos.y + eye, p->pos.z };
+    cam.position = (Vector3){ p->pos.x, p->pos.y + eye + p->stepOffsetY, p->pos.z };
     cam.target = (Vector3){
         cam.position.x + sinf(yaw) * cosf(pitch),
         cam.position.y + sinf(pitch),

@@ -38,6 +38,7 @@ static void InstantiateProps(void)
         if (!pd) continue;
         Prop *p = &g_props[g_propCount++];
         memset(p, 0, sizeof(*p));
+        p->type = pd->type;
         p->pos = pd->pos;
         p->size = pd->size;
         p->material = pd->material;

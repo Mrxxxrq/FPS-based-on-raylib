@@ -9,5 +9,6 @@
   "props": "defs/props.json",
   "loot": "defs/loot.json",
   "rules": "defs/rules.json",
+  "models": "defs/models.json",
   "locale": "locale/zh-CN.json"
 }

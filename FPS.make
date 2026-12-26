@@ -119,6 +119,7 @@ GENERATED :=
 OBJECTS :=
 
 GENERATED += $(OBJDIR)/assets.o
+GENERATED += $(OBJDIR)/assets3d.o
 GENERATED += $(OBJDIR)/autoshot.o
 GENERATED += $(OBJDIR)/content.o
 GENERATED += $(OBJDIR)/dev.o
@@ -136,6 +137,7 @@ GENERATED += $(OBJDIR)/qa_isolated.o
 GENERATED += $(OBJDIR)/render.o
 GENERATED += $(OBJDIR)/world.o
 OBJECTS += $(OBJDIR)/assets.o
+OBJECTS += $(OBJDIR)/assets3d.o
 OBJECTS += $(OBJDIR)/autoshot.o
 OBJECTS += $(OBJDIR)/content.o
 OBJECTS += $(OBJDIR)/dev.o
@@ -216,6 +218,9 @@ endif
 # #############################################
 
 $(OBJDIR)/assets.o: src/assets.c
+	@echo "$(notdir $<)"
+	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
+$(OBJDIR)/assets3d.o: src/assets3d.c
 	@echo "$(notdir $<)"
 	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
 $(OBJDIR)/autoshot.o: src/autoshot.c

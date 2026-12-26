@@ -41,6 +41,7 @@
 #include <math.h>
 #include "raylib.h"
 #include "raymath.h"
+#include "assets3d.h"   /* 3D 模型资产导入接口（resources/defs/models.json） */
 
 /* ------------------------------------------------------------------------- */
 /* 常量与全局尺寸                                                             */
@@ -366,6 +367,7 @@ enum { PROP_MAT_STONE = 0, PROP_MAT_WOOD, PROP_MAT_METAL };
  *            hp == 0 表示本帧已被打碎等待 World_PruneProps 回收，
  *            hp < 0 为不可破坏的固定布景。 */
 typedef struct Prop {
+    int type;             /* PropTypeDef 下标（来自关卡 props[].type） */
     Vector3 pos;          /* 中心 XZ + 底部 Y（世界米；始终贴在支撑面上） */
     Vector3 size;         /* 完整长宽高（米） */
     int material;         /* LevelMaterial 下标 */
@@ -510,6 +512,7 @@ typedef struct Player {
     float bobAmount;
     float stepTimer;      /* 距离下一步的时间（脚步节拍器） */
     float landKick;       /* 落地时的镜头下沉量 */
+    float stepOffsetY;    /* 台阶镜头平滑：脚底瞬时抬升/下降时反向偏移，再指数衰减回 0 */
 
     float health;         /* 0..100 */
     float armor;          /* 0..100，吸收 50% 伤害 */
@@ -654,6 +657,10 @@ typedef struct PropTypeDef {
     int damageClass;          /* PROP_MAT_STONE / WOOD / METAL */
     int lootTable;            /* -1 无 */
     int material;             /* 解析关卡时按 materialName 绑定到材质下标 */
+    char modelId[32];         /* 可选：用导入的 3D 模型替换方块 / 圆柱外观（models.json 的 id） */
+    int modelIndex;           /* 解析后的模型资产下标；-1 表示使用内置方块 / 圆柱 */
+    float modelYawDeg;        /* 模型朝向（绕 Y，度） */
+    float modelScale;         /* 模型附加缩放（与 assets3d 的 importScale 相乘） */
 } PropTypeDef;
 extern PropTypeDef g_propTypes[MAX_PROP_TYPES];
 extern int g_propTypeCount;
@@ -839,8 +846,13 @@ void World_RebuildNav(void);
 /* 查询 (x,z) 处不高于 maxY 的最高可行走面（FLOOR 盒体顶面 / 楼梯坡面）。
  * outFound 可为 NULL；找不到返回 -1000。 */
 float World_GroundY(float x, float z, float maxY, bool *outFound);
+/* 脚底圆柱半径范围内（footprint）的最高支撑面：地板 / 楼梯 / 实心盒顶 / 实心道具顶。
+ * 用于玩家 / 敌人的移动、贴地与落地（World_GroundY 仅地面，供出生点 / 掉落 / 阴影）。 */
+float World_StandY(float x, float z, float maxY, float radius, bool *outFound);
 /* 圆柱 (x,z,radius) 在竖直区间 [y0,y1] 内是否撞到静态实体 / 关闭的门 / 实心道具。 */
 bool World_BlockedAt3D(float x, float z, float radius, float y0, float y1);
+/* 头部从 oldHead 升到 newHead 是否撞到某个碰撞体 / 实心道具的底面；outBottom 为最低阻挡底面。 */
+bool World_CeilingHit(float x, float z, float radius, float oldHead, float newHead, float *outBottom);
 /* 地面移动（玩家）：分轴尝试，允许迈上不超过 stepUp 的台阶/楼梯并贴地。 */
 bool World_TryStepMove(Vector3 *pos, float dx, float dz, float radius, float bodyHeight, float stepUp);
 /* 空中移动（玩家跳跃时）：只看身体区间的阻挡，不改 pos->y。 */

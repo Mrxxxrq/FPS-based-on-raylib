@@ -56,18 +56,18 @@
     },
     "brazier_base": {
       "shape": "cylinder",
-      "material": "floor_step",
+      "material": "brazier_stone",
       "size": [
         0.941,
         1.075,
         0.941
       ],
       "tint": [
-        0.698,
-        0.675,
-        0.659
+        1.0,
+        0.97,
+        0.92
       ],
-      "solid": false,
+      "solid": true,
       "hp": 0.0,
       "damageClass": "stone"
     },
@@ -158,16 +158,16 @@
     },
     "brazier_bowl": {
       "shape": "cylinder",
-      "material": "floor_step",
+      "material": "brazier_stone",
       "size": [
         1.08,
         0.34,
         1.08
       ],
       "tint": [
-        0.74,
-        0.71,
-        0.68
+        1.0,
+        0.98,
+        0.94
       ],
       "solid": false,
       "hp": 0.0,

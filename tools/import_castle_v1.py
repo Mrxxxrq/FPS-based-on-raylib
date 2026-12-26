@@ -228,6 +228,7 @@ MATERIALS = {
     "crate":            mat("crate", 1.05, 0.78, 0.0, 0.7),
     "barrel":           mat("barrel", 1.0, 0.46, 0.38, 0.45),
     "beam_wood":        mat("floor_wood_dark", 1.5, 0.80, 0.0, 0.6, tint=(0.46, 0.36, 0.28)),
+    "brazier_stone":    mat("floor_step", 2.0, 0.80, 0.0, 0.8, emissive=0.10, tint=(1.25, 1.08, 0.92)),
 }
 
 # ---------------------------------------------------------------------------
@@ -424,7 +425,7 @@ for m in re.finditer(r"AddBrazier\(([^)]*)\);", geom):
     })
     props.append({
         "type": "brazier_base", "pos": r3((x, base_y - 0.05, z)),
-        "size": r3((0.84 * scale, 0.96 * scale, 0.84 * scale)),
+        "size": r3((0.84 * scale, 1.12 * scale, 0.84 * scale)),
     })
     props.append({
         "type": "brazier_bowl", "pos": r3((x, base_y - 0.05 + 0.78 * scale, z)),

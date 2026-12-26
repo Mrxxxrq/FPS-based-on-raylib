@@ -314,13 +314,19 @@ float World_GroundY(float x, float z, float maxY, bool *outFound)
     return found ? best : -1e9f;
 }
 
-static bool CylinderHitsBox(Vector3 mn, Vector3 mx, float x, float z, float r, float y0, float y1)
+/* XZ overlap of a vertical cylinder with an axis-aligned rectangle (footprint test). */
+static bool CylinderNearBoxXZ(Vector3 mn, Vector3 mx, float x, float z, float r)
 {
-    if (mx.y <= y0 + 1e-4f || mn.y >= y1 - 1e-4f) return false;
     float qx = x < mn.x ? mn.x : (x > mx.x ? mx.x : x);
     float qz = z < mn.z ? mn.z : (z > mx.z ? mx.z : z);
     float dx = x - qx, dz = z - qz;
-    return dx * dx + dz * dz < r * r;
+    return dx * dx + dz * dz <= r * r + 1e-6f;
+}
+
+static bool CylinderHitsBox(Vector3 mn, Vector3 mx, float x, float z, float r, float y0, float y1)
+{
+    if (mx.y <= y0 + 1e-4f || mn.y >= y1 - 1e-4f) return false;
+    return CylinderNearBoxXZ(mn, mx, x, z, r);
 }
 
 static bool PropOverlapCylinder(const Prop *p, float x, float z, float r, float y0, float y1)
@@ -335,6 +341,72 @@ static bool PropOverlapCylinder(const Prop *p, float x, float z, float r, float 
     Vector3 mn = { p->pos.x - p->size.x * 0.5f, p->pos.y, p->pos.z - p->size.z * 0.5f };
     Vector3 mx = { p->pos.x + p->size.x * 0.5f, p->pos.y + p->size.y, p->pos.z + p->size.z * 0.5f };
     return CylinderHitsBox(mn, mx, x, z, r, y0, y1);
+}
+
+/*
+ * World_StandY —— 半径 radius 的脚底圆所覆盖范围内的最高支撑面（不高于 maxY）。
+ *
+ * 与 World_GroundY（只查 role=floor，供出生点 / 掉落 / 阴影使用）不同，这里包含：
+ *   · 所有 collide 的盒体顶面（不仅是 floor：实心障碍的顶部同样可以站立）；
+ *   · 楼梯坡面（脚底圆覆盖时按最近点取高度；站在台阶中间仍取中心处的连续坡面）；
+ *   · 实心道具的顶部（木箱 / 长椅 / 祭台… —— 跳上去应当能站住而不是沉进物体里）。
+ *
+ * 使用“脚底圆”而不是脚底点，是为了修复边缘问题：
+ *   · 上台阶/矮台时，脚底圆一碰到平台边缘就会把平台顶当作候选 → 自动迈上去；
+ *   · 下台阶/矮台时，脚底圆还没完全离开平台就仍然有支撑 → 不会被平台侧面卡住。
+ * 玩家/敌人的移动 (World_TryStepMove / World_MoveActor) 都用它；调用方传入的 radius 比
+ * 身体碰撞半径稍大（+0.02m），保证“支撑还在”的时刻一定早于“碰撞已离开”。
+ */
+float World_StandY(float x, float z, float maxY, float radius, bool *outFound)
+{
+    float best = -1e9f;
+    bool found = false;
+    float r = radius > 1e-4f ? radius : 1e-4f;
+    for (int i = 0; i < s_brushCount; i++) {
+        const Brush *b = &s_brushes[i];
+        float y;
+        if (b->role == ROLE_FLOOR) {
+            if (b->kind == BRUSH_BOX) {
+                if (!CylinderNearBoxXZ(b->min, b->max, x, z, r)) continue;
+                y = b->max.y;
+            } else if (b->kind == BRUSH_STAIRS) {
+                float qx = x < b->min.x ? b->min.x : (x > b->max.x ? b->max.x : x);
+                float qz = z < b->min.z ? b->min.z : (z > b->max.z ? b->max.z : z);
+                if (!CylinderNearBoxXZ((Vector3){ qx, 0, qz }, (Vector3){ qx, 0, qz }, x, z, r)) continue;
+                y = StairSurfaceY(b, qx, qz);
+            } else continue;
+        } else if (b->collide && b->kind == BRUSH_BOX) {
+            /* walls, solid boxes, ceilings: their top face is a standable surface for physics */
+            if (!CylinderNearBoxXZ(b->min, b->max, x, z, r)) continue;
+            y = b->max.y;
+        } else continue;
+        if (y <= maxY + 1e-3f && y > best) { best = y; found = true; }
+    }
+    for (int i = 0; i < s_doorCount; i++) {
+        if (!DoorBlocks(i)) continue;
+        const Door *d = &s_doors[i];
+        if (!CylinderNearBoxXZ(d->mn, d->mx, x, z, r)) continue;
+        if (d->mx.y <= maxY + 1e-3f && d->mx.y > best) { best = d->mx.y; found = true; }
+    }
+    for (int i = 0; i < g_propCount; i++) {
+        const Prop *p = &g_props[i];
+        if (!p->solid || p->hp == 0.0f) continue;
+        float top = p->pos.y + p->size.y;
+        if (top > maxY + 1e-3f || top <= best) continue;
+        bool hit;
+        if (p->round) {
+            float rr = p->size.x * 0.5f + r;
+            float dx = x - p->pos.x, dz = z - p->pos.z;
+            hit = dx * dx + dz * dz <= rr * rr + 1e-6f;
+        } else {
+            Vector3 mn = { p->pos.x - p->size.x * 0.5f, p->pos.y, p->pos.z - p->size.z * 0.5f };
+            Vector3 mx = { p->pos.x + p->size.x * 0.5f, p->pos.y + p->size.y, p->pos.z + p->size.z * 0.5f };
+            hit = CylinderNearBoxXZ(mn, mx, x, z, r);
+        }
+        if (hit) { best = top; found = true; }
+    }
+    if (outFound) *outFound = found;
+    return found ? best : -1e9f;
 }
 
 bool World_BlockedAt3D(float x, float z, float radius, float y0, float y1)
@@ -355,25 +427,76 @@ bool World_BlockedAt3D(float x, float z, float radius, float y0, float y1)
     return false;
 }
 
-/* 玩家地面移动：单轴尝试。移动后身体区间从新地面的上方开始检查，
- * 因此较矮的台阶 / 平台（≤ stepUp）不会被当成墙。 */
-static bool TryStepAxis(Vector3 *pos, float nx, float nz, float radius, float bodyHeight, float stepUp)
+/*
+ * World_CeilingHit —— 头部从 oldHead 升到 newHead 时是否撞到某个碰撞体 / 实心道具的底面。
+ * 用于跳跃时的“顶头”（例如跳进木箱底部或低矮的悬空实体）。不影响站在物体顶部。
+ */
+bool World_CeilingHit(float x, float z, float radius, float oldHead, float newHead, float *outBottom)
+{
+    float best = 1e9f;
+    bool hit = false;
+    for (int i = 0; i < s_brushCount; i++) {
+        const Brush *b = &s_brushes[i];
+        if (!b->collide || b->kind != BRUSH_BOX) continue;
+        float bottom = b->min.y;
+        if (bottom < oldHead - 0.02f || bottom >= newHead - 1e-4f) continue;
+        if (bottom >= best || !CylinderNearBoxXZ(b->min, b->max, x, z, radius)) continue;
+        best = bottom; hit = true;
+    }
+    for (int i = 0; i < g_propCount; i++) {
+        const Prop *p = &g_props[i];
+        if (!p->solid || p->hp == 0.0f) continue;
+        float bottom = p->pos.y;
+        if (bottom < oldHead - 0.02f || bottom >= newHead - 1e-4f) continue;
+        if (bottom >= best) continue;
+        bool overlap;
+        if (p->round) {
+            float rr = p->size.x * 0.5f + radius;
+            float dx = x - p->pos.x, dz = z - p->pos.z;
+            overlap = dx * dx + dz * dz <= rr * rr + 1e-6f;
+        } else {
+            Vector3 mn = { p->pos.x - p->size.x * 0.5f, p->pos.y, p->pos.z - p->size.z * 0.5f };
+            Vector3 mx = { p->pos.x + p->size.x * 0.5f, p->pos.y + p->size.y, p->pos.z + p->size.z * 0.5f };
+            overlap = CylinderNearBoxXZ(mn, mx, x, z, radius);
+        }
+        if (overlap) { best = bottom; hit = true; }
+    }
+    if (outBottom) *outBottom = hit ? best : 0.0f;
+    return hit;
+}
+
+/*
+ * 单轴移动尝试（玩家地面 / 敌人共用）：
+ *   1) 用脚底圆求最高支撑面 gy（≤ 当前脚底 + stepUp）；
+ *   2) 若 gy 比当前脚底低很多：玩家 (allowFall=true) 只水平移动、保持 y 由竖直物理接管下落；
+ *      敌人 (allowFall=false) 始终贴地（没有重力模拟）；
+ *   3) 身体区间从 gy 上方检查碰撞：较矮的台阶/平台（其顶面 == gy）不会被当成墙；
+ *      下台阶时脚底圆仍有重叠 → gy 仍是平台高度 → 平台侧面也不会当成墙。
+ */
+static bool TryStepAxisEx(Vector3 *pos, float nx, float nz, float radius, float bodyHeight, float stepUp, bool allowFall)
 {
     bool found = false;
-    float gy = World_GroundY(nx, nz, pos->y + stepUp + 0.001f, &found);
+    float gy = World_StandY(nx, nz, pos->y + stepUp + 0.001f, radius + 0.02f, &found);
     if (!found) return false;
-    if (pos->y - gy > stepUp + 0.55f) return false;   /* 不直接瞬移下大落差 */
+    float drop = pos->y - gy;
+    bool leavesLedge = allowFall && drop > stepUp + 0.15f;
     if (World_BlockedAt3D(nx, nz, radius, gy + 0.04f, gy + bodyHeight)) return false;
-    pos->x = nx; pos->z = nz; pos->y = gy;
+    pos->x = nx; pos->z = nz;
+    if (!leavesLedge) pos->y = gy;
     return true;
+}
+
+static bool MoveBody(Vector3 *pos, float dx, float dz, float radius, float bodyHeight, float stepUp, bool allowFall)
+{
+    bool moved = false;
+    if (dx != 0.0f && TryStepAxisEx(pos, pos->x + dx, pos->z, radius, bodyHeight, stepUp, allowFall)) moved = true;
+    if (dz != 0.0f && TryStepAxisEx(pos, pos->x, pos->z + dz, radius, bodyHeight, stepUp, allowFall)) moved = true;
+    return moved;
 }
 
 bool World_TryStepMove(Vector3 *pos, float dx, float dz, float radius, float bodyHeight, float stepUp)
 {
-    bool moved = false;
-    if (dx != 0.0f && TryStepAxis(pos, pos->x + dx, pos->z, radius, bodyHeight, stepUp)) moved = true;
-    if (dz != 0.0f && TryStepAxis(pos, pos->x, pos->z + dz, radius, bodyHeight, stepUp)) moved = true;
-    return moved;
+    return MoveBody(pos, dx, dz, radius, bodyHeight, stepUp, true);
 }
 
 bool World_AirMove(Vector3 *pos, float dx, float dz, float radius, float bodyHeight)
@@ -392,8 +515,8 @@ bool World_AirMove(Vector3 *pos, float dx, float dz, float radius, float bodyHei
 
 bool World_MoveActor(Vector3 *pos, float dx, float dz, float radius)
 {
-    /* 敌人始终贴地行走；脚底 y 自动跟随楼梯 / 平台高度。 */
-    return World_TryStepMove(pos, dx, dz, radius, 1.86f, 0.42f);
+    /* 敌人没有重力模拟：始终贴着脚下支撑面行走（楼梯坡面 / 矮台 / 道具顶部）。 */
+    return MoveBody(pos, dx, dz, radius, 1.86f, 0.42f, false);
 }
 
 int World_SurfaceKindAt(float x, float z, float feetY)
@@ -850,7 +973,13 @@ static void LoadProps(const JsonValue *root)
         pd->material = pt->material >= 0 ? pt->material : 0;
         pd->solid = pt->solid;
         pd->round = pt->shape == 1;
-        Color defTint = { (unsigned char)(pt->tint[0] * 255.0f), (unsigned char)(pt->tint[1] * 255.0f), (unsigned char)(pt->tint[2] * 255.0f), 255 };
+        /* clamp! archetype tint values are documented as 0..1; without clamping a value >1
+         * wraps in the unsigned char cast (e.g. 1.12 → 29 blue instead of bright warm). */
+        Color defTint = {
+            (unsigned char)(ClampF(pt->tint[0], 0.0f, 1.0f) * 255.0f + 0.5f),
+            (unsigned char)(ClampF(pt->tint[1], 0.0f, 1.0f) * 255.0f + 0.5f),
+            (unsigned char)(ClampF(pt->tint[2], 0.0f, 1.0f) * 255.0f + 0.5f), 255
+        };
         pd->tint = TintFromJson(Json_Get(o, "tint"), defTint);
         pd->hp = pt->hp > 0.0f ? pt->hp : -1.0f;
         pd->mat = pt->damageClass;
@@ -1443,6 +1572,15 @@ void World_DrawProps(void)
     for (int i = 0; i < g_propCount; i++) {
         const Prop *p = &g_props[i];
         if (p->hp == 0.0f) continue;
+        /* Optional imported 3D model appearance (assets3d interface): props.json prototype
+         * sets "model": "<id>"; collision / support still use the prop's solid/shape/size.
+         * If the model is missing or fails to load, fall back to the built-in primitive. */
+        if (p->type >= 0 && p->type < g_propTypeCount && g_propTypes[p->type].modelIndex >= 0) {
+            const PropTypeDef *pt = &g_propTypes[p->type];
+            float modelJit = p->shake > 0.0f ? sinf(p->shake * 160.0f) * p->shake * 0.12f : 0.0f;
+            Vector3 mp = { p->pos.x + modelJit, p->pos.y, p->pos.z - modelJit * 0.6f };
+            if (Assets3D_DrawById(pt->modelIndex, mp, pt->modelYawDeg, pt->modelScale, p->tint)) continue;
+        }
         int matIdx = p->material;
         if (matIdx < 0 || matIdx >= s_materialCount) continue;
         float jit = p->shake > 0.0f ? sinf(p->shake * 160.0f) * p->shake * 0.12f : 0.0f;

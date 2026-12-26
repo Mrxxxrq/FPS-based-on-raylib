@@ -1,0 +1,4 @@
+{
+  "comment": "3D 模型资产注册表 —— 导入接口已就绪，当前尚未导入任何模型。file 为相对 resources/ 的路径（由 resource_dir.h 的 SearchAndSetResourceDir 设定的资源根目录解析，不允许绝对路径或 .. 越界）。支持 raylib 6.5 可加载的 .glb / .gltf / .obj / .iqm / .m3d / .vox（推荐自包含贴图的 .glb；FBX / DAE / STL 请先转换为 .glb）。字段：file（必填）、scale（导入缩放，默认 1）、pivot（模型上应对齐到摆放点的点，米，缩放前，默认原点；通常设为模型底部中心）、preload（是否启动时立即加载，默认 false 懒加载）。在 props.json 里给某个道具原型写 \"model\": \"<id>\" 即可用导入模型替换方块/圆柱外观，碰撞仍由该原型的 solid/size/shape 决定。",
+  "models": {}
+}

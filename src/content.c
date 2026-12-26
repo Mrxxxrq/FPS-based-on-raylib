@@ -452,6 +452,7 @@ static void LoadPropTypes(const char *path)
         CopyStr(p->materialName, sizeof(p->materialName), Json_Str(Json_Get(o, "material"), "floor_step"));
         ReadVec3(Json_Get(o, "size"), p->size, 1.0f, 1.0f, 1.0f);
         ReadVec3(Json_Get(o, "tint"), p->tint, 1.0f, 1.0f, 1.0f);
+        for (int k = 0; k < 3; k++) p->tint[k] = p->tint[k] < 0.0f ? 0.0f : (p->tint[k] > 1.0f ? 1.0f : p->tint[k]);
         p->solid = Json_Bool(Json_Get(o, "solid"), 1) != 0;
         p->hp = (float)Json_Num(Json_Get(o, "hp"), 0.0);
         const char *dc = Json_Str(Json_Get(o, "damageClass"), "stone");
@@ -459,6 +460,11 @@ static void LoadPropTypes(const char *path)
         const char *lt = Json_Str(Json_Get(o, "lootTable"), NULL);
         p->lootTable = lt ? Content_FindLootTable(lt) : -1;
         p->material = -1;
+        CopyStr(p->modelId, sizeof(p->modelId), Json_Str(Json_Get(o, "model"), ""));
+        p->modelIndex = -1;
+        p->modelYawDeg = (float)Json_Num(Json_Get(o, "modelYawDeg"), 0.0);
+        p->modelScale = (float)Json_Num(Json_Get(o, "modelScale"), 1.0);
+        if (!(p->modelScale > 0.0001f)) p->modelScale = 1.0f;
     }
     Json_Free(root);
 }
@@ -572,6 +578,9 @@ int Content_Load(const char *manifestPath)
     const char *enemies = Json_Str(Json_Get(root, "enemies"), "defs/enemies.json");
     const char *props = Json_Str(Json_Get(root, "props"), "defs/props.json");
     const char *rules = Json_Str(Json_Get(root, "rules"), "defs/rules.json");
+    const char *models = Json_Str(Json_Get(root, "models"), "defs/models.json");
+    char modelsPath[160];
+    CopyStr(modelsPath, sizeof(modelsPath), models);
     CopyStr(s_levelPath, sizeof(s_levelPath), Json_Str(Json_Get(root, "level"), s_levelPath));
 
     LoadLocale(locale);
@@ -582,6 +591,17 @@ int Content_Load(const char *manifestPath)
     LoadPropTypes(props);
     LoadRules(rules);
     Json_Free(root);
+    /* 3D 模型注册表（当前可为空）。在 GL 上下文就绪之后调用；props.json 里写 "model" 的原型
+     * 会在这里绑定模型下标，真正加载 / 绘制由 Assets3D_Load / Assets3D_DrawById 懒执行。 */
+    Assets3D_LoadManifest(modelsPath);
+    for (int i = 0; i < g_propTypeCount; i++) {
+        PropTypeDef *pt = &g_propTypes[i];
+        if (!pt->modelId[0]) continue;
+        pt->modelIndex = Assets3D_FindIndex(pt->modelId);
+        if (pt->modelIndex < 0) {
+            TraceLog(LOG_WARNING, "Content: prop type '%s' references unknown model asset '%s'", pt->id, pt->modelId);
+        }
+    }
     s_loaded = true;
     TraceLog(LOG_INFO, "Content pack loaded: locale=%d weapons=%d enemies=%d pickups=%d propTypes=%d lootTables=%d objectives=%d",
              s_locCount, g_weaponCount, g_enemyTypeCount, g_pickupTypeCount, g_propTypeCount, g_lootTableCount, s_objectiveCount);
@@ -599,6 +619,7 @@ void Content_Unload(void)
     }
     for (int i = 0; i < g_pickupTypeCount; i++) if (g_pickupTypes[i].tex.id) UnloadTexture(g_pickupTypes[i].tex);
     for (int i = 0; i < g_enemyTypeCount; i++) if (g_enemyDefs[i].tex.id) UnloadTexture(g_enemyDefs[i].tex);
+    Assets3D_Unload();
     g_weaponCount = g_pickupTypeCount = g_enemyTypeCount = 0;
     s_loaded = false;
 }

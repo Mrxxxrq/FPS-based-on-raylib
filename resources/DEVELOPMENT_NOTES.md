@@ -42,6 +42,43 @@
 
 ---
 
+## v2.1 修复轮（2026-12）：底层碰撞 / 台阶边缘 / 道具顶面 / 3D 资产导入接口
+
+> 当前最新。以下改动针对引擎底层通用机制，不是对某个场景资源的单独补丁。
+
+### 1. 台阶 / 矮台边缘卡顿（必须跳一下）—— 根因与修复
+
+- **根因**：v2.0 的 `TryStepAxis` 只对**脚底中心点**做 `GroundY`，而身体碰撞是对半径 0.30 m 的圆柱做：
+  上矮台时，圆心还没进入平台，脚底圆已碰到平台侧面 → 侧面被当成墙挡住；
+  下矮台时，圆心刚离开平台，`GroundY` 就掉回地面，而脚底圆仍压着平台侧面 → 再次被挡。
+  2.8 m 高台顶端上/下也有同类边界；2D 平台逻辑与 3D 身体碰撞不一致。
+- **修复**：新增 `World_StandY(x,z,maxY,radius,&found)` 脚底圆（footprint）支撑查询——地板、楼梯连续坡面、所有 collide 盒体顶面、实心道具顶面、关闭的门顶面都算；`TryStepAxisEx` 用 `radius+0.02` 的脚底圆取 `gy`，上台阶在脚底圆刚碰到边缘时就迈上；下小落差在脚底圆完全离开平台前一直保持平台高度，不会让平台侧面挡路；落差 > `stepUp+0.15`（玩家）时只水平移动、保持 `y`，交由竖直物理下落（`World_MoveActor` 的敌人版仍贴地）。玩家静止时不会因为碰撞圆碰到旁边平台而被自动抬升（竖直贴合只在 `gy <= pos.y+0.012` 时生效）。
+- **验证**：`STEP TEST dais`（World_TryStepMove 直上 8 m、直下 8 m，不跳；`upY=0.235, downY=0.000, upOk=1, downOk=1`）；`STEP TEST stairs full`（从铁闸门槛到平台 12 m 再原路返回 14 m，共 260 步；`topY=2.800, peakY=2.800, backY=0.000, upOk=1, downOk=1`）。
+
+### 2. 实心道具顶面 / 跳跃碰撞
+
+- **根因**：`GroundY` 只认 `role=floor`，实心道具（工作台、长椅、祭台、木箱）只在水平面被当成阻挡；跳上去后没有“顶部支撑”，竖直落地逻辑直接穿透到地面，于是沉进模型内部；上升时也没有底面碰撞。
+- **修复**：`World_StandY` 纳入实心道具顶面（并含圆柱 / 盒体 footprint）；`World_CeilingHit(x,z,radius,oldHead,newHead,&bottom)` 补上升顶头；玩家 `Player_Update` 的在地面贴合 / 空中上升 / 下落落地全部改用 `World_StandY`。走出高道具（如 0.86 m 工作台）不再被边缘挡住：水平移出后保持高度，`onGround` 判定落差 > 0.40 m 转为下落。
+- **验证**：`PROP TEST` 工作台 `benchTop=0.86`、火盆 `brazierBlocks=1 brazierRay=1 brazierNotSteppable=1`；`LEDGE TEST` 从 0.86 m 台面走出 24 步全部成功且保持 y=0.86、下方地面 0.00 → `wouldFall=1`。
+
+### 3. 大厅火盆浮空感 / 没有碰撞
+
+- **根因**：① `brazier_base` / `brazier_bowl` 是 `solid:false` 装饰道具，不挡人 / 子弹，也没有寻路阻挡；② 视觉部件在背光面偏暗，火盆基座像浮在火光下面；③ v2.0 的 `TintFromJson`/`LoadProps` 对 archetype tint 没夹到 0..1，尝试提亮到 1.12 时直接 `(unsigned char)(1.12*255)` 溢出成蓝色（29,12,250）——这也是一个通用颜色转换 bug。
+- **修复**：`brazier_base` 原型改为 `solid:true`，实例碰撞 / 视觉高度延伸到 1.25 m（`0.84*scale` 直径圆柱），可挡人挡子弹、顶面可站立（但 >0.42 不可一步迈上）、进入寻路、接地阴影正常；新增暖色 `brazier_stone` 材质（`floor_step` 贴图 + emissive 0.10 + 材料 tint 1.25/1.08/0.92）并让火盆座 / 碗 tint 在 0..1 内；`LoadPropTypes` 与 `LoadProps` 都夹取 tint，杜绝再次溢出。壁挂火把仍为装饰性贴墙精灵。
+- **验证**：`PROP TEST` 的 `brazierBlocks/brazierRay/brazierNotSteppable` 全为 1；新增 `shot_16_hall_brazier.png` 火盆近景（金色石材、落在地面、带接地阴影）。
+
+### 4. 3D 模型资产导入接口（本轮只建接口，不导入模型）
+
+- 新增 `src/assets3d.h` / `src/assets3d.c` 与 `resources/defs/models.json`（`models:{}` 为空），`resources/game.json` 增加 `"models": "defs/models.json"`；`FPS.make` 增加 `assets3d.o`。
+- API：`Assets3D_LoadManifest / Unload / Count / Find / FindIndex / At / ValidatePath / Load / Draw / DrawById / ResourceRoot / SupportedFormats`。
+- 基于 `resource_dir.h`：`assets3d.c` include 它并在 cwd 不是 resources 时兜底 `SearchAndSetResourceDir("resources")`；所有路径相对 resources 根并做规范化安全校验（绝对路径 / 盘符 / `..` / `.` / 空段 / 控制字符 / 冒号 / 扩展名白名单 / 文件存在），失败给出原因。
+- 支持 raylib 6.5 `LoadModel` 的 `.glb / .gltf / .obj / .iqm / .m3d / .vox`；懒加载 / `preload:true` 可预热；计算缩放 + pivot 后的包围盒；`DrawModelEx` 绘制时把 pivot 对齐到摆放点；`Content_Unload` 释放模型。**未附带任何模型文件**。
+- 接入点：`PropTypeDef` 增加 `modelId / modelIndex / modelYawDeg / modelScale`；`props.json` 原型写 `"model":"<id>"` 时 `World_DrawProps` 用 `Assets3D_DrawById` 替换内置方块 / 圆柱（失败回退），碰撞仍走已修复的通用道具三维碰撞 / 顶面支撑。
+- 验证：`ASSET3D TEST`（注册表 0、资源根正确、扩展名 / 目录穿越 / 绝对路径 / 缺失文件 / 未知 id 全部被拒）；临时写入 12 三角形 OBJ + `preload:true` 实测 `Assets3D: loaded 'selftest' meshes=1 materials=1 triangles=12 bounds=(-0.50..0.50, 0.00..1.00, -0.50..0.50)` 后删除，恢复空注册表。
+- 文档：`CONTENT_GUIDE.md` 新增 §7（接口 / 格式 / schema / 用法 / 边界）与 §8（碰撞支撑底层规则）；`DEVELOPMENT_GUIDE_v2.md`、`README.md` 同步。
+
+---
+
 ## 代码注释与交接文档（当前最新）
 
 - `src/` 下全部游戏源码（`game.h`、`main.c`、`game.c`、`player.c`、`enemy.c`、`world.c`、`level.c`、`fx.c`、`render.c`、`assets.c`、`dev.c`、`hud.c`、`autoshot.c` 及 3 个 QA 占位桩）补齐中文注释：每个文件顶部有模块总览 / 数据流 / 调用关系；每个函数前有职责、参数、输出与调用方说明；关键结构体字段与非显然逻辑均有行内说明。只加注释，不改任何行为（release 构建、34 项逻辑回归与 5 条交互回归均通过）。
