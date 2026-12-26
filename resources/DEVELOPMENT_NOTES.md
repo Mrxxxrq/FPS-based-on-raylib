@@ -4,7 +4,31 @@
 
 ---
 
-## 最新一轮：写实材质、新地图、可破坏物与全套新音效
+## 修复轮：门贴图与开发者模式拾取
+
+### 1. 门不再像墙（`resources/textures/door_wood.png`、`door_gate.png`）
+
+- **原因**：上一轮把门贴图换成了 ambientCG 的素木板 / 金属板（Planks037A / MetalPlates006，上下堆叠两次），丢掉了门框、合页、门把、门缝等轮廓，远看就是一堵木墙 / 铁皮墙，按 E 后整面「墙」凭空消失。另外方形贴图上下堆叠两次在 2 段墙高里会显示两扇缩扁的门。
+- **修复**：改用 OpenGameArt 两张现成实拍古门照片（均为 CC-BY 3.0，已在 `resources/textures/SOURCES.md` 与 README 署名）：
+  - `door_wood.png` ← leeornet [Weathered Wood Door](https://opengameart.org/content/weathered-wood-door)（原图 512×1024，恰好 1:2，对应 2.2 m × 4.4 m 门格）；
+  - `door_gate.png` ← saroman [Medieval Wooden Door](https://opengameart.org/content/medieval-wooden-door)（裁切整扇带铁箍的石门板后缩放为 512×1024，压暗并略偏冷色）。
+- 相邻两格 `D` 现在拼成对开古门，铁闸 `X` 为带铁箍的厚重巨门；`AddWallFace` 的 `fit` UV 逻辑未改，仅替换贴图。
+
+### 2. 开发者模式拾取修复（`src/player.c`）
+
+- **原因**：
+  - `g_dev.unlockedWeapons[]` 被「解锁全部武器」置真后跨新开局保留，但 `Player_ResetForLevel` 每局把 `owned[1..2]` 清回 false。重开后能按 2 / 3 切出霰弹枪 / 冲锋枪（`Player_RequestWeapon` 放行），却 `mag = reserve = 0`；而 `Player_CanPickup(PICKUP_AMMO_*)` 要求 `owned[]` 为真，于是「新武器没有弹药也捡不了弹药」；地面武器拾取又在 `Player_Pickup` 里因 `unlockedWeapons` 直接 `break` 并返回 true，拾取物凭空消失。
+  - 正常游玩中 `Player_Pickup` 也会把 `unlockedWeapons[]` 置真（把「本局拿到过」错当「开发者解锁」），导致捡过冲锋枪 / 霰弹枪后重开同样出现幽灵武器并挡住弹药拾取。
+  - `Player_CanPickup` 对生命 / 护甲要求 `< 99.5`，开着「生命不减」时玩家始终满血满甲，木箱 / 油桶 / 长椅掉出的绷带、药剂、锁子甲永远捡不起来。
+- **修复**：
+  - `Player_ResetForLevel`：若 `g_dev.unlockedWeapons[i]` 为真，开局直接给予 `owned[i]=true`、满弹匣与满备弹；
+  - `Player_Pickup` 的武器分支去掉对 `unlockedWeapons` 的判断与写入，正常拾取只更新 `owned / mag / reserve`；
+  - `Player_CanPickup` 的 `PICKUP_HEALTH_S / HEALTH_L / ARMOR` 在 `g_dev.invulnerable` 下不再因满血 / 满甲拒收（拾取后数值仍封顶 100，掉落物可正常清掉）。
+- **回归**：`qa_dev.c`（临时 harness）新增 8 项断言（开发者解锁武器重开仍满弹、SMG 弹药可拾、生命不减下满血能捡绷带、正常流程重开武器与拾取点复位），共 34 项全部 PASS；`capture` 新增 `cap_gate.png` / `cap_door_side.png` 确认门外观。
+
+---
+
+## 上一轮：写实材质、新地图、可破坏物与全套新音效
 
 ### 1. 地图重做（`resources/maps/castle.map`、`src/level.c`、`src/world.c`）
 
@@ -22,7 +46,7 @@
 
 ### 2. 写实材质（`resources/textures/`，ambientCG CC0 + OGA 彩窗）
 
-- 21 张世界贴图全部替换为真实照片级 CC0 材质（ambientCG 1K-JPG 缩放至 512，木箱 / 油桶 256），逐项 assetId 见 `resources/textures/SOURCES.md`；新增 `floor_step.png`（PavingStones046）供石阶使用；`window_gothic.png` 改为 OGA `gothic-window-tileset` 的两块尖拱彩窗。
+- 21 张世界贴图中 18 张替换为 ambientCG CC0 真实照片级材质（缩放至 512，木箱 / 油桶 256），另 3 张来自 OpenGameArt（`window_gothic.png` 彩窗与两张实拍古门，门贴图见上节修复轮）；逐项来源见 `resources/textures/SOURCES.md`；新增 `floor_step.png`（PavingStones046）供石阶使用。
 - `assets.c` 对世界贴图改用 `LoadTexSmooth`（mipmap + 双线性）并设置 `TEXTURE_WRAP_REPEAT`。
 - 新增道具着色器 `resources/shaders/prop.vs` / `prop.fs`：箱体类道具按局部坐标做面投影平铺（每 1.1 m 一个纹理周期），圆柱（油桶）沿用网格 UV，避免高柱、长椅、祭坛把一张贴图拉糊；`world.c` 新增 `s_propMat[TEX_COUNT]`，`render.c` 同步雾参数。
 - 光照中性化：室内环境光 `0.165/0.168/0.245 → 0.205/0.208/0.285`，火把颜色去饱和（`warm` / `warmHall` / `warmCursed`），军械库与圣所提高火把 / 火盆强度与半径，东西走廊补 4 盏壁灯。
@@ -144,7 +168,9 @@
 
 | 来源 | 实际用途 | 许可 |
 |---|---|---|
-| [ambientCG](https://ambientcg.com) 1K-JPG 材质 15 套（生成 20 张贴图） | 世界墙面 / 地板 / 天花板 / 门 / 闸 / 箱 / 桶（见 `resources/textures/SOURCES.md`） | CC0 |
+| [ambientCG](https://ambientcg.com) 1K-JPG 材质 15 套（生成 18 张贴图） | 世界墙面 / 地板 / 天花板 / 箱 / 桶（见 `resources/textures/SOURCES.md`） | CC0 |
+| [Weathered Wood Door](https://opengameart.org/content/weathered-wood-door)（leeornet） | 木门 `door_wood.png` | **CC-BY 3.0**（署名见 `resources/textures/SOURCES.md`） |
+| [Medieval Wooden Door](https://opengameart.org/content/medieval-wooden-door)（saroman） | 铁闸巨门 `door_gate.png` | **CC-BY 3.0**（署名见 `resources/textures/SOURCES.md`） |
 | [Gothic Window Tileset](https://opengameart.org/content/gothic-window-tileset)（shoehorn） | 礼拜堂彩窗 `window_gothic.png` | CC0 |
 | [Gunshot Sounds](https://opengameart.org/content/gunshot-sounds)（tabasco） | 手枪 / 霰弹枪 / 冲锋枪枪声 | CC0 |
 | [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library)（bart） | 敌人步枪声 | CC0 |
@@ -169,7 +195,7 @@
 ## 六、构建与验证
 
 - 正式构建：`mingw32-make config=release_x64` → `bin/Release/FPS.exe`。
-- 逻辑回归（项目外临时 harness）：切枪各场景、dev 各开关、解锁与补满、一击必杀、重开保留开关，共 26 项，全部 PASS。
+- 逻辑回归（项目外临时 harness）：切枪各场景、dev 各开关、解锁与补满、一击必杀、重开保留开关、开发者解锁武器重开满弹、捡过武器重开复位、生命不减可拾取掉落，共 34 项，全部 PASS。
 - 交互回归（`-DAUTOSHOT`，新地图坐标）：南木门提示「按 E 推开木门」→ 两格可通行；军械库门 (10,17) 开；礼拜堂门 (30,17) 开；铁闸未集齐圣印保持关闭，集齐后打开；全部通过。
 - 破坏与拾取验证（临时 capture harness）：木箱 / 油桶 / 长椅均可击碎并触发碎片与掉落；叠放木箱底层击碎后上层落地（`floating_above_ground` 只剩另外两组未动木箱堆）；军械库冲锋枪可直接拾取并切换。
 - 截图回归：`-DDEV_CAPTURE` 覆盖新地图各区域（前庭、走廊、大厅四向、军械库、礼拜堂、石阶、圣所、破坏前后）、三把武器待机 / 开火 / 命中、标题 / 帮助 / 暂停 / 阵亡 / 胜利、开发者面板与 HUD 标记等画面；`-DAUTOSHOT` 走完全新关卡流程与 5 项交互回归。

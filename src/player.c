@@ -47,6 +47,14 @@ void Player_ResetForLevel(void)
     p->reserve[0] = 48;
     p->mag[1] = 0; p->reserve[1] = 0;
     p->mag[2] = 0; p->reserve[2] = 0;
+    /* Dev session: weapons unlocked from the panel stay owned (with ammo) across restarts. */
+    for (int i = 1; i < 3; i++) {
+        if (g_dev.unlockedWeapons[i]) {
+            p->owned[i] = true;
+            p->mag[i] = g_weaponDefs[i].magSize;
+            p->reserve[i] = g_weaponDefs[i].maxReserve;
+        }
+    }
     p->weapon = 0;
     p->onGround = true;
     p->eyeOffset = PLAYER_EYE;
@@ -99,8 +107,8 @@ bool Player_CanPickup(PickupKind kind)
     if (g_dev.allSigils && kind == PICKUP_SIGIL) return false;
     switch (kind) {
         case PICKUP_HEALTH_S:
-        case PICKUP_HEALTH_L:   return p->health < 99.5f;
-        case PICKUP_ARMOR:      return p->armor < 99.5f;
+        case PICKUP_HEALTH_L:   return p->health < 99.5f || g_dev.invulnerable;
+        case PICKUP_ARMOR:      return p->armor < 99.5f || g_dev.invulnerable;
         case PICKUP_AMMO_BULLETS: return p->reserve[0] < g_weaponDefs[0].maxReserve;
         case PICKUP_AMMO_SHELLS:  return p->owned[1] && p->reserve[1] < g_weaponDefs[1].maxReserve;
         case PICKUP_AMMO_SMG:     return p->owned[2] && p->reserve[2] < g_weaponDefs[2].maxReserve;
@@ -209,8 +217,6 @@ bool Player_Pickup(PickupKind kind)
             break;
         }
         case PICKUP_WEAPON_SHOTGUN:
-            if (g_dev.unlockedWeapons[1]) break;
-            g_dev.unlockedWeapons[1] = true;
             p->owned[1] = true;
             p->mag[1] = g_weaponDefs[1].magSize;
             if (p->reserve[1] < 16) p->reserve[1] = 16;
@@ -219,8 +225,6 @@ bool Player_Pickup(PickupKind kind)
             EquipWeapon(p, 1);
             break;
         case PICKUP_WEAPON_SMG:
-            if (g_dev.unlockedWeapons[2]) break;
-            g_dev.unlockedWeapons[2] = true;
             p->owned[2] = true;
             p->mag[2] = g_weaponDefs[2].magSize;
             if (p->reserve[2] < 64) p->reserve[2] = 64;

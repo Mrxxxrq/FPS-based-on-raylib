@@ -152,7 +152,9 @@ FPS/
 
 | 来源 | 用途 | 许可 |
 |---|---|---|
-| [ambientCG](https://ambientcg.com) 1K-JPG 材质（Bricks108A、Bricks068、Bricks094、Bricks061、Rock030、Planks037A、MetalPlates006、PavingStones046/047/050/125A/128、WoodFloor041/043、Carpet013） | 墙面、地板、石阶、天花板、木门、铁闸、木箱、油桶、长椅等世界材质（`resources/textures/`，逐项对应见 `resources/textures/SOURCES.md`） | CC0 |
+| [ambientCG](https://ambientcg.com) 1K-JPG 材质（Bricks108A、Bricks068、Bricks094、Bricks061、Rock030、Planks037A、MetalPlates006、PavingStones046/047/050/125A/128、WoodFloor041/043、Carpet013） | 墙面、地板、石阶、天花板、木箱、油桶、长椅等世界材质（`resources/textures/`，逐项对应见 `resources/textures/SOURCES.md`） | CC0 |
+| [Weathered Wood Door](https://opengameart.org/content/weathered-wood-door)（leeornet） | 木门 `door_wood.png`（实拍古木门，缩放转 PNG） | **CC-BY 3.0**（署名见 `resources/textures/SOURCES.md`） |
+| [Medieval Wooden Door](https://opengameart.org/content/medieval-wooden-door)（saroman） | 铁闸巨门 `door_gate.png`（实拍铁箍木门，裁切缩放并压暗） | **CC-BY 3.0**（署名见 `resources/textures/SOURCES.md`） |
 | [Gothic Window Tileset](https://opengameart.org/content/gothic-window-tileset)（shoehorn） | 礼拜堂北墙彩窗 `window_gothic.png` | CC0 |
 | [Gunshot Sounds](https://opengameart.org/content/gunshot-sounds)（tabasco） | 手枪 / 霰弹枪 / 冲锋枪枪声 | CC0 |
 | [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library)（bart） | 敌人步枪声 | CC0 |
