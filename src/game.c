@@ -58,13 +58,28 @@ const char *Game_ObjectiveText(void)
 /* ------------------------------------------------------------------------- */
 /* Menu widgets (update + draw are separated so both use identical rects)    */
 /* ------------------------------------------------------------------------- */
+/* Pixel UI palette sampled from resources/ui/dd (Dark Dwellers GUI, CC0). */
+static const Color kUiDeep    = { 17, 19, 67, 255 };
+static const Color kUiIndigo  = { 51, 35, 112, 255 };
+static const Color kUiLight   = { 107, 105, 155, 255 };
+static const Color kUiGold    = { 244, 161, 58, 255 };
+static const Color kUiPaper   = { 250, 236, 204, 255 };
+static const Color kUiMuted   = { 196, 190, 228, 255 };
+static const Color kUiGreen   = { 150, 226, 190, 255 };
+
+static Color ColA(Color c, float alpha)
+{
+    c.a = (unsigned char)(Clamp(alpha, 0.0f, 1.0f) * 255.0f);
+    return c;
+}
+
 static Rectangle MenuRect(int i, const char *const *items, int topY)
 {
-    Vector2 ts = MeasureTextEx(g_fontBig, items[i], 44.0f, 2.0f);
-    float w = ts.x + 96.0f;
-    if (w < 340.0f) w = 340.0f;
-    float h = 58.0f;
-    return (Rectangle){ (SCREEN_W - w) * 0.5f, (float)(topY + i * 74), w, h };
+    Vector2 ts = MeasureTextEx(g_fontBig, items[i], 24.0f, 2.0f);
+    float w = ts.x + 128.0f;
+    if (w < 384.0f) w = 384.0f;
+    float h = 48.0f;
+    return (Rectangle){ (SCREEN_W - w) * 0.5f, (float)(topY + i * 60), w, h };
 }
 
 static int MenuInput(const char *const *items, int count, int topY)
@@ -102,17 +117,22 @@ static void DrawMenuList(const char *const *items, int count, int topY, float al
         Rectangle r = MenuRect(i, items, topY);
         bool sel = (g_game.menuIndex == i);
         unsigned char a = (unsigned char)(alpha * 255.0f);
-        Color border = sel ? (Color){ 236, 196, 120, a } : (Color){ 86, 80, 96, (unsigned char)(a * 0.85f) };
-        Color bg = sel ? (Color){ 122, 36, 30, (unsigned char)(a * 0.92f) } : (Color){ 14, 14, 23, (unsigned char)(a * 0.78f) };
-        DrawRectangleRounded((Rectangle){ r.x - 3, r.y - 3, r.width + 6, r.height + 6 }, 0.22f, 6, border);
-        DrawRectangleRounded(r, 0.2f, 6, bg);
-        if (sel) DrawRectangle((int)r.x + 18, (int)(r.y + r.height * 0.5f - 5), 10, 10, border);
-        Vector2 ts = MeasureTextEx(g_fontBig, items[i], 44.0f, 2.0f);
+        /* 4-state sheet, cell 96x24: rest / hover / pressed / disabled */
+        Texture2D sheet = sel ? g_texUiBtnA : g_texUiBtnC;
+        int cell = sel ? 1 : 0;
+        Rectangle src = { (float)(cell * 96), 0.0f, 96.0f, 24.0f };
+        DrawRectangle((int)r.x + 6, (int)r.y + 8, (int)r.width, (int)r.height, (Color){ 8, 6, 24, (unsigned char)(a * 0.55f) });
+        UI_DrawThreeSlice(sheet, src, 10.0f, 10.0f, r, 2.0f, (Color){ 255, 255, 255, a });
+        Vector2 ts = MeasureTextEx(g_fontBig, items[i], 24.0f, 2.0f);
         float tx = r.x + (r.width - ts.x) * 0.5f;
         float ty = r.y + (r.height - ts.y) * 0.5f;
-        DrawTextEx(g_fontBig, items[i], (Vector2){ tx + 2.0f, ty + 2.0f }, 44.0f, 2.0f, (Color){ 0, 0, 0, (unsigned char)(a * 0.75f) });
-        Color tc = sel ? (Color){ 255, 240, 204, a } : (Color){ 206, 198, 186, a };
-        DrawTextEx(g_fontBig, items[i], (Vector2){ tx, ty }, 44.0f, 2.0f, tc);
+        if (sel) {
+            DrawTextEx(g_fontBig, items[i], (Vector2){ tx + 2.0f, ty + 2.0f }, 24.0f, 2.0f, (Color){ 120, 40, 12, (unsigned char)(a * 0.85f) });
+            DrawTextEx(g_fontBig, items[i], (Vector2){ tx, ty }, 24.0f, 2.0f, (Color){ 26, 14, 30, a });
+        } else {
+            DrawTextEx(g_fontBig, items[i], (Vector2){ tx + 1.0f, ty + 2.0f }, 24.0f, 2.0f, (Color){ 10, 8, 32, (unsigned char)(a * 0.9f) });
+            DrawTextEx(g_fontBig, items[i], (Vector2){ tx, ty }, 24.0f, 2.0f, ColA(kUiPaper, alpha));
+        }
     }
 }
 
@@ -120,14 +140,22 @@ static void DrawCentered(Font f, const char *text, float cx, float y, float size
 {
     Vector2 sz = MeasureTextEx(f, text, size, spacing);
     Color sh = { 0, 0, 0, (unsigned char)(c.a * 190 / 255) };
-    DrawTextEx(f, text, (Vector2){ cx - sz.x * 0.5f + 3.0f, y + 3.0f }, size, spacing, sh);
+    float off = size >= 60.0f ? 4.0f : (size >= 36.0f ? 3.0f : 2.0f);
+    DrawTextEx(f, text, (Vector2){ cx - sz.x * 0.5f + off, y + off }, size, spacing, sh);
     DrawTextEx(f, text, (Vector2){ cx - sz.x * 0.5f, y }, size, spacing, c);
 }
 
 static void DrawKeyHint(const char *text, float y, float alpha)
 {
-    unsigned char a = (unsigned char)(alpha * 255.0f);
-    DrawCentered(g_fontHud, text, SCREEN_W * 0.5f, y, 22.0f, 1.0f, (Color){ 150, 144, 156, a });
+    DrawCentered(g_fontHud, text, SCREEN_W * 0.5f, y, 24.0f, 1.0f, ColA(kUiMuted, alpha));
+}
+
+/* Stretched title ribbon with fixed end caps (24 source px each side). */
+static void DrawRibbon(Texture2D tex, float cx, float y, float w, float scale, float alpha, Color tint)
+{
+    Rectangle dst = { cx - w * 0.5f, y, w, tex.height * scale };
+    Rectangle src = { 0.0f, 0.0f, (float)tex.width, (float)tex.height };
+    UI_DrawThreeSlice(tex, src, 24.0f, 24.0f, dst, scale, ColA(tint, alpha));
 }
 
 typedef struct StatRow {
@@ -137,19 +165,15 @@ typedef struct StatRow {
 
 static void DrawStatsPanel(float x, float y, float w, const StatRow *rows, int n)
 {
-    float h = 26.0f + n * 40.0f + 10.0f;
-    DrawRectangleRounded((Rectangle){ x - 2, y - 2, w + 4, h + 4 }, 0.07f, 6, (Color){ 126, 104, 70, 150 });
-    DrawRectangleRounded((Rectangle){ x, y, w, h }, 0.06f, 6, (Color){ 10, 11, 18, 220 });
+    float h = 26.0f + n * 42.0f + 26.0f;
+    UI_DrawNineSlice(g_texUiPanelE, (Rectangle){ x, y, w, h }, 32.0f, 2.0f, (Color){ 170, 164, 208, 255 });
     for (int i = 0; i < n; i++) {
-        float ry = y + 15.0f + (float)i * 40.0f;
-        Vector2 ls = MeasureTextEx(g_fontHud, rows[i].label, 26.0f, 1.0f);
-        Vector2 vs = MeasureTextEx(g_fontHud, rows[i].value, 26.0f, 1.0f);
-        DrawTextEx(g_fontHud, rows[i].label, (Vector2){ x + 34.0f, ry + 2.0f }, 26.0f, 1.0f, (Color){ 0, 0, 0, 170 });
-        DrawTextEx(g_fontHud, rows[i].label, (Vector2){ x + 32.0f, ry }, 26.0f, 1.0f, (Color){ 176, 168, 154, 255 });
-        DrawTextEx(g_fontHud, rows[i].value, (Vector2){ x + w - 32.0f - vs.x + 2.0f, ry + 2.0f }, 26.0f, 1.0f, (Color){ 0, 0, 0, 170 });
-        DrawTextEx(g_fontHud, rows[i].value, (Vector2){ x + w - 34.0f - vs.x, ry }, 26.0f, 1.0f, (Color){ 244, 222, 168, 255 });
-        if (i < n - 1) DrawRectangle((int)x + 26, (int)ry + 35, (int)w - 52, 1, (Color){ 66, 60, 54, 150 });
-        (void)ls;
+        float ry = y + 26.0f + (float)i * 42.0f;
+        Vector2 vs = MeasureTextEx(g_fontHud, rows[i].value, 24.0f, 1.0f);
+        DrawTextEx(g_fontHud, rows[i].label, (Vector2){ x + 62.0f, ry }, 24.0f, 1.0f, ColA(kUiMuted, 1.0f));
+        DrawTextEx(g_fontHud, rows[i].value, (Vector2){ x + w - 60.0f - vs.x + 2.0f, ry + 2.0f }, 24.0f, 1.0f, (Color){ 10, 8, 32, 200 });
+        DrawTextEx(g_fontHud, rows[i].value, (Vector2){ x + w - 62.0f - vs.x, ry }, 24.0f, 1.0f, ColA(kUiPaper, 1.0f));
+        if (i < n - 1) DrawRectangle((int)x + 56, (int)ry + 34, (int)w - 112, 1, (Color){ 17, 19, 67, 190 });
     }
 }
 
@@ -204,47 +228,46 @@ static void DrawDevOverlay(void)
 {
     if (g_devUI.open) {
         const int count = DEV_CLOSE + 1;
-        float x = 826.0f, y = 84.0f, w = 434.0f, h = 202.0f + count * 43.0f;
-        DrawRectangleRounded((Rectangle){ x - 3, y - 3, w + 6, h + 6 }, 0.045f, 6, (Color){ 145, 122, 91, 215 });
-        DrawRectangleRounded((Rectangle){ x, y, w, h }, 0.04f, 6, (Color){ 11, 15, 22, 246 });
-        DrawRectangle((int)x + 24, (int)y + 24, 4, 34, (Color){ 210, 176, 110, 255 });
-        Font smallUi = Game_GetUiFont(1, 24);
-        DrawTextEx(smallUi, "开发者模式", (Vector2){ x + 43, y + 20 }, 29, 1, (Color){ 244, 216, 160, 255 });
-        DrawTextEx(g_fontHud, "OBSIDIAN / LOCAL SESSION", (Vector2){ x + 44, y + 60 }, 16, 2, (Color){ 138, 153, 166, 255 });
-        DrawRectangle((int)x + 26, (int)y + 90, (int)w - 52, 1, (Color){ 64, 70, 83, 255 });
+        float x = 736.0f, y = 62.0f, w = 516.0f, h = 582.0f;
+        UI_DrawNineSlice(g_texUiPanelA, (Rectangle){ x, y, w, h }, 24.0f, 2.0f, (Color){ 214, 208, 240, 255 });
+        DrawRectangle((int)x + 54, (int)y + 28, 5, 34, ColA(kUiGold, 1.0f));
+        DrawTextEx(g_fontHud, "开发者模式", (Vector2){ x + 68, y + 24 }, 36.0f, 1.0f, ColA(kUiPaper, 1.0f));
+        DrawTextEx(g_fontHud, "OBSIDIAN / LOCAL SESSION", (Vector2){ x + 70, y + 68 }, 24.0f, 1.0f, ColA(kUiMuted, 0.9f));
+        DrawRectangle((int)x + 56, (int)y + 102, (int)w - 112, 1, ColA(kUiDeep, 0.9f));
         for (int i = 0; i < count; i++) {
             bool sel = (i == g_devUI.selected);
-            float ry = y + 104.0f + i * 43.0f;
+            float ry = y + 116.0f + i * 42.0f;
             if (sel) {
-                DrawRectangleRounded((Rectangle){ x + 17, ry - 2, w - 34, 39 }, 0.22f, 4, (Color){ 38, 48, 55, 255 });
-                DrawRectangle((int)x + 17, (int)ry + 6, 3, 23, (Color){ 241, 194, 112, 255 });
+                DrawRectangle((int)x + 48, (int)ry, (int)w - 96, 36, ColA(kUiLight, 0.42f));
+                DrawRectangle((int)x + 48, (int)ry, 4, 36, ColA(kUiGold, 1.0f));
             }
-            Color col = sel ? (Color){ 252, 235, 200, 255 } : (Color){ 180, 188, 191, 255 };
-            DrawTextEx(smallUi, Dev_Options(i), (Vector2){ x + 36, ry + 5 }, 21, 1, col);
+            Color col = sel ? ColA(kUiPaper, 1.0f) : ColA(kUiMuted, 0.92f);
+            DrawTextEx(g_fontHud, Dev_Options(i), (Vector2){ x + 66, ry + 4 }, 24.0f, 1.0f, (Color){ 10, 8, 32, sel ? (unsigned char)150 : (unsigned char)0 });
+            DrawTextEx(g_fontHud, Dev_Options(i), (Vector2){ x + 64, ry + 4 }, 24.0f, 1.0f, col);
             const char *label = Dev_ToggleLabel(i);
             if (label) {
                 bool on = Dev_IsToggleOn(i);
-                Vector2 ls = MeasureTextEx(g_fontHud, label, 21, 1);
-                DrawTextEx(g_fontHud, label, (Vector2){ x + w - 24 - ls.x, ry + 6 }, 21, 1,
-                           on ? (Color){ 145, 222, 190, 255 } : (Color){ 145, 149, 160, 255 });
-                DrawCircle((int)(x + w - 42 - ls.x), (int)(ry + 17), 3, on ? (Color){ 140, 218, 184, 255 } : (Color){ 90, 96, 111, 255 });
+                Vector2 ls = MeasureTextEx(g_fontHud, label, 24.0f, 1.0f);
+                Color lc = on ? ColA(kUiGreen, 1.0f) : (Color){ 160, 154, 190, 255 };
+                DrawTextEx(g_fontHud, label, (Vector2){ x + w - 64.0f - ls.x, ry + 4 }, 24.0f, 1.0f, lc);
+                DrawRectangle((int)(x + w - 72.0f - ls.x), (int)ry + 14, 6, 6, lc);
             } else if (i == DEV_REFILL_HEALTH || i == DEV_RESTOCK) {
                 const char *go = "执行";
-                Vector2 ls = MeasureTextEx(g_fontHud, go, 21, 1);
-                DrawTextEx(g_fontHud, go, (Vector2){ x + w - 24 - ls.x, ry + 6 }, 21, 1, (Color){ 206, 190, 152, 255 });
+                Vector2 ls = MeasureTextEx(g_fontHud, go, 24.0f, 1.0f);
+                DrawTextEx(g_fontHud, go, (Vector2){ x + w - 64.0f - ls.x, ry + 4 }, 24.0f, 1.0f, ColA(kUiGold, 1.0f));
             }
         }
-        float footY = y + 104.0f + count * 43.0f + 8.0f;
-        DrawRectangle((int)x + 26, (int)footY, (int)w - 52, 1, (Color){ 64, 70, 83, 255 });
-        DrawTextEx(g_fontHud, Dev_PanelHint(), (Vector2){ x + 30, footY + 11 }, 19, 1, (Color){ 211, 191, 156, 255 });
-        DrawTextEx(g_fontHud, "仅本次运行生效 · 使用后本局不计正常战绩", (Vector2){ x + 30, footY + 40 }, 18, 1, (Color){ 138, 154, 168, 255 });
+        float footY = y + 116.0f + count * 42.0f + 6.0f;
+        DrawRectangle((int)x + 56, (int)footY, (int)w - 112, 1, ColA(kUiDeep, 0.9f));
+        DrawTextEx(g_fontHud, Dev_PanelHint(), (Vector2){ x + 58, footY + 12 }, 24.0f, 1.0f, ColA(kUiPaper, 0.95f));
+        DrawTextEx(g_fontHud, "仅本次运行生效", (Vector2){ x + 58, footY + 44 }, 24.0f, 1.0f, ColA(kUiMuted, 0.85f));
+        DrawTextEx(g_fontHud, "使用后本局不计正常战绩", (Vector2){ x + 58, footY + 74 }, 24.0f, 1.0f, ColA(kUiMuted, 0.85f));
     }
     if (g_devUI.notice > 0.0f && g_devUI.noticeText[0]) {
         float a = Clamp(g_devUI.notice / 0.42f, 0.0f, 1.0f);
-        unsigned char al = (unsigned char)(a * 255.0f);
-        DrawRectangle(0, 648, SCREEN_W, 44, (Color){ 10, 16, 22, (unsigned char)(a * 228) });
-        DrawRectangle(0, 648, SCREEN_W, 2, (Color){ 148, 177, 171, (unsigned char)(a * 170) });
-        DrawCentered(g_fontHud, g_devUI.noticeText, SCREEN_W * 0.5f, 655.0f, 26, 1, (Color){ 194, 226, 205, al });
+        DrawRectangle(0, 648, SCREEN_W, 42, ColA(kUiDeep, a * 0.92f));
+        DrawRectangle(0, 648, SCREEN_W, 2, ColA(kUiGold, a * 0.9f));
+        DrawCentered(g_fontHud, g_devUI.noticeText, SCREEN_W * 0.5f, 655.0f, 24.0f, 1.0f, ColA(kUiGreen, a));
     }
 }
 
@@ -252,44 +275,31 @@ static void DrawTitleOverlay(void)
 {
     float t = g_game.time;
     float cx = SCREEN_W * 0.5f;
-    DrawRectangleGradientV(0, 0, SCREEN_W, SCREEN_H, (Color){ 5, 6, 12, 60 }, (Color){ 5, 6, 12, 186 });
+    DrawRectangleGradientV(0, 0, SCREEN_W, SCREEN_H, (Color){ 5, 6, 14, 70 }, (Color){ 6, 6, 20, 196 });
 
-    Color gold = { 240, 204, 132, 255 };
     float pulse = 0.5f + 0.5f * sinf(t * 1.3f);
-    /* soft dark plate behind the title */
-    DrawRectangle(0, 56, SCREEN_W, 232, (Color){ 5, 6, 12, 78 });
-    DrawRectangle(0, 56, SCREEN_W, 2, (Color){ 150, 120, 74, 120 });
-    DrawRectangle(0, 286, SCREEN_W, 2, (Color){ 150, 120, 74, 120 });
+    DrawCentered(g_fontTitle, "黑曜堡", cx, 56.0f, 96.0f, 20.0f, (Color){ 10, 8, 30, 240 });
+    DrawCentered(g_fontTitle, "黑曜堡", cx, 50.0f, 96.0f, 20.0f, (Color){ 244, (unsigned char)(190 + 22 * pulse), (unsigned char)(96 + 26 * pulse), 255 });
 
-    DrawCentered(g_fontTitle, "黑曜堡", cx, 70.0f, 96.0f, 14.0f, (Color){ 18, 8, 6, 230 });
-    DrawCentered(g_fontTitle, "黑曜堡", cx, 66.0f, 96.0f, 14.0f, (Color){ 240, (unsigned char)(196 + 18 * pulse), (unsigned char)(120 + 20 * pulse), 255 });
+    DrawRibbon(g_texUiHeaderC, cx, 192.0f, 660.0f, 2.0f, 1.0f, WHITE);
+    DrawCentered(g_fontHeading, "OBSIDIAN  KEEP", cx, 204.0f, 36.0f, 8.0f, ColA(kUiPaper, 1.0f));
+    DrawCentered(g_fontHud, "第一人称复古射击  ·  夜探黑曜圣所", cx, 272.0f, 24.0f, 2.0f, ColA(kUiMuted, 1.0f));
 
-    /* decorative lines + subtitle */
-    float lineY = 222.0f;
-    DrawRectangle((int)(cx - 388), (int)lineY, 150, 2, (Color){ 190, 154, 92, 220 });
-    DrawRectangle((int)(cx + 238), (int)lineY, 150, 2, (Color){ 190, 154, 92, 220 });
-    DrawRectangle((int)(cx - 396), (int)lineY - 3, 8, 8, gold);
-    DrawRectangle((int)(cx + 388), (int)lineY - 3, 8, 8, gold);
-    DrawCentered(g_fontHeading, "OBSIDIAN  KEEP", cx, 200.0f, 34.0f, 8.0f, (Color){ 218, 190, 128, 255 });
-    DrawCentered(g_fontHud, "第一人称复古射击  ·  夜探黑曜圣所", cx, 250.0f, 24.0f, 2.0f, (Color){ 190, 186, 200, 255 });
+    DrawMenuList(s_titleItems, 3, 356, 1.0f);
 
-    DrawMenuList(s_titleItems, 3, 368, 1.0f);
-
-    DrawKeyHint("W / S 或 方向键 选择      Enter 确认      也可用鼠标点击", 738.0f, 1.0f);
-    DrawCentered(g_fontHud, "v1.0  ·  raylib 6.2  ·  素材 CC0 / OFL / BSD-3", cx, 770.0f, 20.0f, 1.0f, (Color){ 122, 118, 132, 255 });
+    DrawKeyHint("W / S 或 方向键 选择      Enter 确认      也可用鼠标点击", 730.0f, 1.0f);
+    DrawCentered(g_fontHud, "v1.1  ·  raylib 6.2  ·  素材 CC0 / OFL / BSD-3", cx, 768.0f, 24.0f, 1.0f, (Color){ 150, 146, 190, 255 });
 }
 
 static void DrawHelpOverlay(void)
 {
     float cx = SCREEN_W * 0.5f;
-    DrawRectangle(0, 0, SCREEN_W, SCREEN_H, (Color){ 4, 5, 10, 185 });
-    float px = cx - 430.0f, py = 86.0f, pw = 860.0f, ph = 630.0f;
-    DrawRectangleRounded((Rectangle){ px - 4, py - 4, pw + 8, ph + 8 }, 0.04f, 6, (Color){ 120, 98, 66, 180 });
-    DrawRectangleRounded((Rectangle){ px - 1, py - 1, pw + 2, ph + 2 }, 0.04f, 6, (Color){ 34, 30, 38, 255 });
-    DrawRectangleRounded((Rectangle){ px, py, pw, ph }, 0.04f, 6, (Color){ 11, 12, 20, 244 });
+    DrawRectangle(0, 0, SCREEN_W, SCREEN_H, ColA(kUiDeep, 0.78f));
+    float px = cx - 436.0f, py = 62.0f, pw = 872.0f, ph = 664.0f;
+    UI_DrawNineSlice(g_texUiPanelE, (Rectangle){ px, py, pw, ph }, 32.0f, 2.0f, (Color){ 170, 164, 208, 255 });
 
-    DrawCentered(g_fontTitle, "操作说明", cx, py + 18.0f, 60.0f, 8.0f, (Color){ 240, 204, 132, 255 });
-    DrawRectangle((int)px + 60, (int)py + 100, (int)pw - 120, 2, (Color){ 110, 92, 66, 180 });
+    DrawCentered(g_fontTitle, "操作说明", cx, py + 24.0f, 60.0f, 10.0f, ColA(kUiPaper, 1.0f));
+    DrawRectangle((int)px + 74, (int)py + 108, (int)pw - 148, 2, ColA(kUiGold, 0.85f));
 
     static const char *labels[9] = { "移动", "视角", "开火", "装填", "切换武器", "下蹲 / 跳跃", "冲刺", "互动", "暂停" };
     static const char *keys[9] = {
@@ -304,30 +314,30 @@ static void DrawHelpOverlay(void)
         "Esc"
     };
     for (int i = 0; i < 9; i++) {
-        float ry = py + 118.0f + (float)i * 44.0f;
-        if (i & 1) DrawRectangle((int)px + 40, (int)ry - 5, (int)pw - 80, 40, (Color){ 20, 21, 32, 190 });
-        DrawTextEx(g_fontHud, labels[i], (Vector2){ px + 74.0f, ry }, 26.0f, 1.0f, (Color){ 196, 186, 168, 255 });
-        Vector2 ks = MeasureTextEx(g_fontHud, keys[i], 26.0f, 1.0f);
-        DrawTextEx(g_fontHud, keys[i], (Vector2){ px + pw - 74.0f - ks.x, ry }, 26.0f, 1.0f, (Color){ 246, 226, 178, 255 });
+        float ry = py + 124.0f + (float)i * 44.0f;
+        if (i & 1) DrawRectangle((int)px + 60, (int)ry - 6, (int)pw - 120, 38, ColA(kUiIndigo, 0.55f));
+        DrawTextEx(g_fontHud, labels[i], (Vector2){ px + 88.0f, ry }, 24.0f, 1.0f, ColA(kUiMuted, 1.0f));
+        Vector2 ks = MeasureTextEx(g_fontHud, keys[i], 24.0f, 1.0f);
+        DrawTextEx(g_fontHud, keys[i], (Vector2){ px + pw - 88.0f - ks.x, ry }, 24.0f, 1.0f, ColA(kUiPaper, 1.0f));
     }
-    DrawMenuList(s_helpItems, 1, 678, 1.0f);
-    DrawKeyHint("滚轮也可切枪；M3 武器 · M1 霰弹枪 · M2 冲锋枪。", 634.0f, 0.96f);
-    DrawKeyHint("提示：木门靠近后按 E 推开；铁闸需要三枚黑曜圣印；留意松动的墙砖。", 754.0f, 0.92f);
+    DrawKeyHint("滚轮也可切枪；M3 武器 · M1 霰弹枪 · M2 冲锋枪。", 620.0f, 0.95f);
+    DrawMenuList(s_helpItems, 1, 664, 1.0f);
+    DrawKeyHint("提示：木门靠近后按 E 推开；铁闸需要三枚黑曜圣印；留意松动的墙砖。", 748.0f, 0.95f);
 }
 
 static void DrawPauseOverlay(void)
 {
     float cx = SCREEN_W * 0.5f;
-    DrawRectangle(0, 0, SCREEN_W, SCREEN_H, (Color){ 4, 5, 10, 168 });
-    DrawCentered(g_fontTitle, "暂停", cx, 86.0f, 84.0f, 10.0f, (Color){ 240, 204, 132, 255 });
+    DrawRectangle(0, 0, SCREEN_W, SCREEN_H, ColA(kUiDeep, 0.74f));
+    DrawCentered(g_fontTitle, "暂停", cx, 62.0f, 84.0f, 14.0f, ColA(kUiPaper, 1.0f));
     char buf[96];
     Game_FormatTime(g_game.playTime, buf, sizeof(buf));
     char line[160];
     snprintf(line, sizeof(line), "用时 %s   ·   击杀 %d / %d   ·   圣印 %d / 3", buf, g_game.kills, g_game.totalEnemies, g_player.sigils);
-    DrawCentered(g_fontHud, line, cx, 204.0f, 26.0f, 1.0f, (Color){ 206, 194, 172, 255 });
-    DrawRectangle((int)cx - 220, 242, 440, 2, (Color){ 110, 92, 66, 170 });
-    DrawMenuList(s_pauseItems, 5, 268, 1.0f);
-    if (g_game.cheatOrTest) DrawCentered(g_fontHud, "本局使用开发者模式（未开启时不计入正常战绩）", cx, 640.0f, 21, 1, (Color){ 153, 209, 188, 255 });
+    DrawCentered(g_fontHud, line, cx, 178.0f, 24.0f, 1.0f, ColA(kUiMuted, 1.0f));
+    DrawRectangle((int)cx - 220, 220, 440, 2, ColA(kUiGold, 0.75f));
+    DrawMenuList(s_pauseItems, 5, 238, 1.0f);
+    if (g_game.cheatOrTest) DrawCentered(g_fontHud, "本局使用开发者模式（未开启时不计入正常战绩）", cx, 596.0f, 24.0f, 1.0f, ColA(kUiGreen, 0.95f));
     DrawKeyHint("W / S 或 方向键 选择      Enter 确认      Esc 继续游戏", 668.0f, 1.0f);
 }
 
@@ -335,40 +345,38 @@ static void DrawDeadOverlay(void)
 {
     float cx = SCREEN_W * 0.5f;
     float a = Clamp((g_game.stateTime - 0.45f) / 0.55f, 0.0f, 1.0f);
-    if (g_game.cheatOrTest) DrawCentered(g_fontHud, "本局使用开发者模式，非正常通关", cx, 768.0f, 18.0f, 1.0f, (Color){ 153, 209, 188, (unsigned char)(255.0f * a) });
     if (a <= 0.0f) return;
-    unsigned char aa = (unsigned char)(a * 255.0f);
-    DrawRectangle(0, 0, SCREEN_W, SCREEN_H, (Color){ 26, 4, 6, (unsigned char)(a * 178.0f) });
-    DrawCentered(g_fontTitle, "你已阵亡", cx, 84.0f, 84.0f, 12.0f, (Color){ 222, 74, 58, aa });
-    DrawCentered(g_fontHud, "黑曜堡的阴影吞噬了又一位闯入者。", cx, 206.0f, 26.0f, 1.5f, (Color){ 214, 192, 182, aa });
+    DrawRectangle(0, 0, SCREEN_W, SCREEN_H, ColA((Color){ 30, 6, 16, 255 }, a * 0.78f));
+    DrawCentered(g_fontTitle, "你已阵亡", cx, 54.0f, 84.0f, 14.0f, ColA((Color){ 232, 84, 72, 255 }, a));
+    DrawCentered(g_fontHud, "黑曜堡的阴影吞噬了又一位闯入者。", cx, 176.0f, 24.0f, 1.0f, ColA(kUiMuted, a));
 
     StatRow rows[6];
     int n = 0;
     FillStats(rows, &n, false);
-    DrawStatsPanel(cx - 300.0f, 252.0f, 600.0f, rows, n);
-    if (a >= 0.999f) DrawMenuList(s_deadItems, 3, 470, 1.0f);
-    DrawKeyHint("W / S 或 方向键 选择      Enter 确认", 736.0f, a);
+    DrawStatsPanel(cx - 310.0f, 222.0f, 620.0f, rows, n);
+    if (a >= 0.999f) DrawMenuList(s_deadItems, 3, 458, 1.0f);
+    DrawKeyHint("W / S 或 方向键 选择      Enter 确认", 700.0f, a);
+    if (g_game.cheatOrTest) DrawCentered(g_fontHud, "本局使用开发者模式，非正常通关", cx, 748.0f, 24.0f, 1.0f, ColA(kUiGreen, a));
 }
 
 static void DrawVictoryOverlay(void)
 {
     float cx = SCREEN_W * 0.5f;
     float a = Clamp((g_game.stateTime - 0.9f) / 0.7f, 0.0f, 1.0f);
-    if (g_game.cheatOrTest) DrawCentered(g_fontHud, "本局使用开发者模式，非正常通关", cx, 768.0f, 18.0f, 1.0f, (Color){ 153, 209, 188, (unsigned char)(255.0f * a) });
     if (a <= 0.0f) return;
-    unsigned char aa = (unsigned char)(a * 255.0f);
-    DrawRectangleGradientV(0, 0, SCREEN_W, SCREEN_H, (Color){ 6, 8, 16, (unsigned char)(a * 196.0f) }, (Color){ 12, 8, 10, (unsigned char)(a * 214.0f) });
+    DrawRectangleGradientV(0, 0, SCREEN_W, SCREEN_H, ColA(kUiDeep, a * 0.88f), ColA((Color){ 26, 12, 36, 255 }, a * 0.92f));
     float pulse = 0.5f + 0.5f * sinf(g_game.time * 2.0f);
-    DrawCentered(g_fontTitle, "圣所已净化", cx, 62.0f, 82.0f, 12.0f, (Color){ 248, (unsigned char)(208 + 20 * pulse), 128, aa });
-    DrawCentered(g_fontHud, "黑曜圣所的光芒穿透了永夜，黑曜堡重归寂静。", cx, 184.0f, 26.0f, 1.5f, (Color){ 224, 212, 190, aa });
-    DrawRectangle((int)cx - 260, 222, 520, 2, (Color){ 150, 124, 80, (unsigned char)(a * 200.0f) });
+    DrawCentered(g_fontTitle, "圣所已净化", cx, 38.0f, 72.0f, 14.0f, ColA((Color){ 250, (unsigned char)(200 + 30 * pulse), 118, 255 }, a));
+    DrawRibbon(g_texUiHeaderE, cx, 128.0f, 704.0f, 2.0f, a, WHITE);
+    DrawCentered(g_fontHud, "黑曜圣所的光芒穿透了永夜，黑曜堡重归寂静。", cx, 146.0f, 24.0f, 1.0f, ColA(kUiPaper, a));
 
     StatRow rows[6];
     int n = 0;
     FillStats(rows, &n, true);
-    DrawStatsPanel(cx - 320.0f, 238.0f, 640.0f, rows, n);
-    if (a >= 0.999f) DrawMenuList(s_victoryItems, 3, 498, 1.0f);
-    DrawKeyHint("W / S 或 方向键 选择      Enter 确认", 754.0f, a);
+    DrawStatsPanel(cx - 320.0f, 208.0f, 640.0f, rows, n);
+    if (a >= 0.999f) DrawMenuList(s_victoryItems, 3, 470, 1.0f);
+    DrawKeyHint("W / S 或 方向键 选择      Enter 确认", 704.0f, a);
+    if (g_game.cheatOrTest) DrawCentered(g_fontHud, "本局使用开发者模式，非正常通关", cx, 748.0f, 24.0f, 1.0f, ColA(kUiGreen, a));
 }
 
 void Game_DrawOverlay(void)

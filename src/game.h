@@ -481,6 +481,10 @@ extern Texture2D g_texSmoke;
 extern Texture2D g_texCrosshair;
 extern Texture2D g_texIcon[ICON_COUNT];
 extern Texture2D g_texWeaponUI[3];
+/* Pixel UI kit: Dark Dwellers GUI (CC0, tiopalada) */
+extern Texture2D g_texUiPanelA, g_texUiPanelC, g_texUiPanelE;
+extern Texture2D g_texUiBtnA, g_texUiBtnC, g_texUiBtnD, g_texUiBtnE;
+extern Texture2D g_texUiHeaderC, g_texUiHeaderE, g_texUiBar;
 extern Font g_fontHud;
 extern Font g_fontBig;
 extern Font g_fontTitle;
@@ -639,6 +643,9 @@ void Render_Shutdown(void);
 void Render_Frame(void);
 void Render_DrawBillboard(Texture2D tex, Vector4 uv, Vector3 pos, float w, float h, Color tint);
 void Render_DrawViewModelLayer(void);
+/* Pixel UI helpers (render.c): 9-slice panel + horizontal 3-slice banner/button. */
+void UI_DrawNineSlice(Texture2D tex, Rectangle dst, float srcMargin, float scale, Color tint);
+void UI_DrawThreeSlice(Texture2D tex, Rectangle src, float capL, float capR, Rectangle dst, float scale, Color tint);
 Camera3D TitleCameraForFx(void);
 void Render_DrawViewModelInHud(void); /* internal helper, exported for ordering */
 bool Game_IsPlaying(void);

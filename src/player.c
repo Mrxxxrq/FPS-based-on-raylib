@@ -777,13 +777,13 @@ Camera3D Player_GetCamera(void)
 /* inertia, recoil, reload, holster, landing) is layered in window pixels so */
 /* the 1280x800 window keeps the sprites pixel-crisp (nearest filtering).    */
 /* ------------------------------------------------------------------------- */
-static const float kAnchorX[3] = { 892.0f, 884.0f, 892.0f };
-static const float kAnchorY[3] = { 820.0f, 834.0f, 828.0f };
-static const float kMuzzleIdleX[3] = { -30.0f, -100.0f, 0.0f };
-static const float kMuzzleIdleY[3] = { -324.0f, -580.0f, -294.0f };
-static const float kMuzzleFireX[3] = { 0.0f, -2.0f, 0.0f };
-static const float kMuzzleFireY[3] = { -384.0f, -280.0f, -294.0f };
-static const float kFlashSize[3] = { 170.0f, 330.0f, 96.0f };
+static const float kAnchorX[3] = { 892.0f, 648.0f, 892.0f };
+static const float kAnchorY[3] = { 820.0f, 826.0f, 800.0f };
+static const float kMuzzleIdleX[3] = { -30.0f, 0.0f, 0.0f };
+static const float kMuzzleIdleY[3] = { -324.0f, -346.0f, -300.0f };
+static const float kMuzzleFireX[3] = { 0.0f, 0.0f, 0.0f };
+static const float kMuzzleFireY[3] = { -384.0f, -356.0f, -300.0f };
+static const float kFlashSize[3] = { 170.0f, 330.0f, 100.0f };
 
 static void DrawViewFrame(Texture2D tex, float px, float py, float rotDeg, Color tint)
 {
@@ -951,18 +951,23 @@ void Player_DrawShotFeedback(void)
     if (alive && p->equipPhase > .8f && !p->holstering) {
         float openness = 1.0f - p->equipPhase;
         float sc = f->aimSpread;
-        float gap = (p->weapon == 1 ? 15.0f : (p->weapon == 2 ? 9.0f : 7.0f)) + sc * (p->weapon == 1 ? 21.0f : (p->weapon == 2 ? 11.0f : 6.0f));
-        Color c = p->weapon == 1 ? (Color){ 237, 221, 194, 200 } : (Color){ 224, 233, 228, 205 };
-        Color rim = { 5, 7, 11, 185 };
-        float arm = p->weapon == 2 ? 5.0f : 3.6f;
-        float th = p->weapon == 2 ? 2.2f : 1.6f;
+        float gap = (p->weapon == 1 ? 11.0f : (p->weapon == 2 ? 7.0f : 6.0f)) + sc * (p->weapon == 1 ? 19.0f : (p->weapon == 2 ? 11.0f : 6.0f));
+        Color c = p->weapon == 1 ? (Color){ 255, 236, 196, 240 } : (Color){ 242, 246, 236, 232 };
+        Color rim = { 5, 6, 16, 215 };
+        float arm = p->weapon == 1 ? 9.0f : (p->weapon == 2 ? 6.0f : 7.0f);
+        float th = 2.2f;
+        static const float kDirX[4] = { -1.0f, 1.0f, 0.0f, 0.0f };
+        static const float kDirY[4] = { 0.0f, 0.0f, -1.0f, 1.0f };
         for (int i = 0; i < 4; i++) {
-            Vector2 a = { i < 2 ? -gap - arm : gap, (i & 1) ? 0 : -gap - arm };
-            Vector2 b = { i < 2 ? -gap : gap + arm, (i & 1) ? gap + arm : (i & 2 ? gap : -gap) };
+            /* Four ticks around the true screen centre (cx, cy). */
+            Vector2 a = { cx + kDirX[i] * gap, cy + kDirY[i] * gap };
+            Vector2 b = { cx + kDirX[i] * (gap + arm), cy + kDirY[i] * (gap + arm) };
             DrawLineEx(a, b, th + 1.65f, rim);
             DrawLineEx(a, b, th, c);
         }
-        if (p->weapon != 1) DrawCircle((int)cx, (int)cy, 1.5f, c);
+        /* Centre pip keeps the aim point readable for the wide shotgun spread. */
+        DrawCircle((int)cx, (int)cy, p->weapon == 1 ? 2.7f : 2.5f, rim);
+        DrawCircle((int)cx, (int)cy, p->weapon == 1 ? 1.7f : 1.5f, c);
         if (p->reloading || openness > 0.0f) DrawRectangle((int)cx - 3, (int)cy + 25, 6, 16, (Color){ 188, 164, 112, 135 });
     }
     if (p->headshotLock > 0.0f && f->comboTime > 0.0f && (p->shot.hit || f->damagePop > .018f)) {
@@ -981,8 +986,9 @@ void Player_DrawShotFeedback(void)
         float pop = ClampF(f->damagePop, 0.0f, 1.0f);
         Font font = Game_GetUiFont(0, 38);
         float x = cx + 59.0f, y = cy - 105.0f;
-        DrawTextEx(font, buf, (Vector2){ x + 2, y + 2 }, 23.0f + pop * 5.0f, 1.2f, (Color){ 15, 8, 12, (unsigned char)(225.0f * a) });
-        DrawTextEx(font, buf, (Vector2){ x, y }, 23.0f + pop * 5.0f, 1.2f, f->combo >= 4 ? (Color){ 240, 178, 110, (unsigned char)(255.0f * a) } : (Color){ 225, 213, 185, (unsigned char)(235.0f * a) });
+        float csz = pop > 0.35f ? 36.0f : 24.0f;
+        DrawTextEx(font, buf, (Vector2){ x + 2, y + 2 }, csz, 1.2f, (Color){ 15, 8, 12, (unsigned char)(225.0f * a) });
+        DrawTextEx(font, buf, (Vector2){ x, y }, csz, 1.2f, f->combo >= 4 ? (Color){ 244, 178, 100, (unsigned char)(255.0f * a) } : (Color){ 232, 220, 196, (unsigned char)(235.0f * a) });
     }
     int w = p->weapon;
     if (alive && (f->killed || f->head) && p->hitAge < .34f) {
@@ -990,7 +996,7 @@ void Player_DrawShotFeedback(void)
         const char *text = f->killed ? (f->head ? "爆头击杀" : "击杀") : "爆头";
         float pop = ClampF(1.0f - p->hitAge / .34f, 0.0f, 1.0f);
         float x = cx - 55.0f * (w == 1 ? -1.0f : 1.0f), y = cy + 31.0f + p->hitAge * 15.0f;
-        float sz = 22.0f + pop * 3.0f;
+        float sz = 24.0f;
         Vector2 ts = MeasureTextEx(tag, text, sz, 2.0f);
         Color col = f->killed ? (Color){ 255, 139, 105, (unsigned char)(255.0f * pop) } : (Color){ 255, 216, 153, (unsigned char)(255.0f * pop) };
         DrawRectangle((int)(x - 4), (int)(y + 1), (int)ts.x + 8, (int)ts.y + 1, (Color){ 12, 8, 13, (unsigned char)(136.0f * pop) });

@@ -388,14 +388,14 @@ void FX_DrawMessages(void)
         Message *m = &g_messages[i];
         if (m->life <= 0.0f) continue;
         float a = Clamp(m->life / 0.45f, 0.0f, 1.0f);
-        Vector2 size = MeasureTextEx(g_fontHud, m->text, 26, 0.8f);
+        Vector2 size = MeasureTextEx(g_fontHud, m->text, 24, 0.8f);
         float x = (SCREEN_W - size.x) * 0.5f;
         Color bg = { 8, 8, 14, (unsigned char)(150 * a) };
-        DrawRectangle((int)x - 18, y - 5, (int)size.x + 36, 38, bg);
+        DrawRectangle((int)x - 18, y - 7, (int)size.x + 36, 38, bg);
         Color c = m->color; c.a = (unsigned char)(255 * a);
         Color sh = { 0, 0, 0, (unsigned char)(200 * a) };
-        DrawTextEx(g_fontHud, m->text, (Vector2){ x + 2, y + 2 }, 26, 0.8f, sh);
-        DrawTextEx(g_fontHud, m->text, (Vector2){ x, y }, 26, 0.8f, c);
+        DrawTextEx(g_fontHud, m->text, (Vector2){ x + 2, y + 2 }, 24, 0.8f, sh);
+        DrawTextEx(g_fontHud, m->text, (Vector2){ x, y }, 24, 0.8f, c);
         y += 40;
     }
 }

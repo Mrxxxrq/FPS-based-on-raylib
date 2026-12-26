@@ -10,6 +10,7 @@ Texture2D g_texViewFire[3];
 Texture2D g_texViewB[3];
 Texture2D g_texPickup[PICKUP_KIND_COUNT];
 Texture2D g_texBanner, g_texFlame, g_texTorch, g_texPortal, g_texMuzzle, g_texMuzzleStar, g_texBulletHole, g_texBloodSplat, g_texSmoke, g_texCrosshair;
+Texture2D g_texUiPanelA, g_texUiPanelC, g_texUiPanelE, g_texUiBtnA, g_texUiBtnC, g_texUiBtnD, g_texUiBtnE, g_texUiHeaderC, g_texUiHeaderE, g_texUiBar;
 Texture2D g_texIcon[ICON_COUNT];
 Texture2D g_texWeaponUI[3];
 
@@ -211,6 +212,18 @@ void Assets_Load(void)
     g_texSmoke = LoadTexSmooth("sprites/fx_smoke.png");
     g_texCrosshair = LoadTexPoint("sprites/crosshair.png");
 
+    /* Pixel UI kit (Dark Dwellers GUI, CC0) */
+    g_texUiPanelA = LoadTexPoint("ui/dd/panel_a.png");
+    g_texUiPanelC = LoadTexPoint("ui/dd/panel_c.png");
+    g_texUiPanelE = LoadTexPoint("ui/dd/panel_e.png");
+    g_texUiBtnA = LoadTexPoint("ui/dd/btn_a.png");
+    g_texUiBtnC = LoadTexPoint("ui/dd/btn_c.png");
+    g_texUiBtnD = LoadTexPoint("ui/dd/btn_d.png");
+    g_texUiBtnE = LoadTexPoint("ui/dd/btn_e.png");
+    g_texUiHeaderC = LoadTexPoint("ui/dd/header_c.png");
+    g_texUiHeaderE = LoadTexPoint("ui/dd/header_e.png");
+    g_texUiBar = LoadTexPoint("ui/dd/bar_a.png");
+
     const char *iconPaths[ICON_COUNT] = {
         "sprites/icon_health.png",
         "sprites/icon_armor.png",
@@ -229,10 +242,13 @@ void Assets_Load(void)
     /* Fonts */
     int glyphs[1024];
     int glyphCount = BuildGlyphList(glyphs, 1024);
-    g_fontHud = LoadUiFont("fonts/ZCOOLKuaiLe-Regular.ttf", 26, glyphs, glyphCount);
-    g_fontBig = LoadUiFont("fonts/ZCOOLKuaiLe-Regular.ttf", 44, glyphs, glyphCount);
-    g_fontHeading = LoadUiFont("fonts/ZCOOLXiaoWei-Regular.ttf", 42, glyphs, glyphCount);
-    g_fontTitle = LoadUiFont("fonts/ZCOOLXiaoWei-Regular.ttf", 96, glyphs, glyphCount);
+    /* Fusion Pixel 12px (SIL OFL 1.1): one 12 px atlas, drawn at integer multiples
+     * (12 / 24 / 36 / 48 / 60 / 72 / 96 ...) with point filtering so glyphs stay crisp. */
+    Font pixel = LoadUiFont("fonts/fusion-pixel-12px-proportional-zh_hans.ttf", 12, glyphs, glyphCount);
+    g_fontHud = pixel;
+    g_fontBig = pixel;
+    g_fontHeading = pixel;
+    g_fontTitle = pixel;
 
     /* Audio */
     g_sfx[SFX_PISTOL] = LoadSfxFile("pistol.wav");
@@ -313,8 +329,11 @@ void Assets_Unload(void)
     UnloadTexture(g_texBanner); UnloadTexture(g_texFlame); UnloadTexture(g_texTorch);
     UnloadTexture(g_texPortal); UnloadTexture(g_texMuzzle); UnloadTexture(g_texMuzzleStar);
     UnloadTexture(g_texBulletHole); UnloadTexture(g_texBloodSplat); UnloadTexture(g_texSmoke); UnloadTexture(g_texCrosshair);
+    UnloadTexture(g_texUiPanelA); UnloadTexture(g_texUiPanelC); UnloadTexture(g_texUiPanelE);
+    UnloadTexture(g_texUiBtnA); UnloadTexture(g_texUiBtnC); UnloadTexture(g_texUiBtnD); UnloadTexture(g_texUiBtnE);
+    UnloadTexture(g_texUiHeaderC); UnloadTexture(g_texUiHeaderE); UnloadTexture(g_texUiBar);
     Game_ReleaseUiFonts();
-    UnloadFont(g_fontHud); UnloadFont(g_fontBig); UnloadFont(g_fontHeading); UnloadFont(g_fontTitle);
+    UnloadFont(g_fontHud);   /* all four font handles share one atlas */
     for (int i = 0; i < SFX_COUNT; i++) UnloadSound(g_sfx[i]);
     UnloadMusicStream(g_musicAmbient); UnloadMusicStream(g_musicOrgan);
     UnloadShader(g_worldShader); UnloadShader(g_spriteShader); UnloadShader(g_postShader);

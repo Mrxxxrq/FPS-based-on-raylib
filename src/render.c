@@ -247,13 +247,53 @@ static void DrawEnemies(void)
 /* ------------------------------------------------------------------------- */
 /* HUD helpers                                                               */
 /* ------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- */
+/* Pixel UI kit helpers (Dark Dwellers GUI, CC0)                             */
+/* ------------------------------------------------------------------------- */
+void UI_DrawNineSlice(Texture2D tex, Rectangle dst, float srcMargin, float scale, Color tint)
+{
+    const float w = (float)tex.width, h = (float)tex.height;
+    const float m = srcMargin, ms = m * scale;
+    const float tw = w - 2.0f * m, th = h - 2.0f * m;
+    float dw = dst.width - 2.0f * ms, dh = dst.height - 2.0f * ms;
+    if (dw < 0.0f) dw = 0.0f;
+    if (dh < 0.0f) dh = 0.0f;
+    const Vector2 z = { 0.0f, 0.0f };
+    DrawTexturePro(tex, (Rectangle){ 0.0f, 0.0f, m, m }, (Rectangle){ dst.x, dst.y, ms, ms }, z, 0.0f, tint);
+    DrawTexturePro(tex, (Rectangle){ w - m, 0.0f, m, m }, (Rectangle){ dst.x + dst.width - ms, dst.y, ms, ms }, z, 0.0f, tint);
+    DrawTexturePro(tex, (Rectangle){ 0.0f, h - m, m, m }, (Rectangle){ dst.x, dst.y + dst.height - ms, ms, ms }, z, 0.0f, tint);
+    DrawTexturePro(tex, (Rectangle){ w - m, h - m, m, m }, (Rectangle){ dst.x + dst.width - ms, dst.y + dst.height - ms, ms, ms }, z, 0.0f, tint);
+    DrawTexturePro(tex, (Rectangle){ m, 0.0f, tw, m }, (Rectangle){ dst.x + ms, dst.y, dw, ms }, z, 0.0f, tint);
+    DrawTexturePro(tex, (Rectangle){ m, h - m, tw, m }, (Rectangle){ dst.x + ms, dst.y + dst.height - ms, dw, ms }, z, 0.0f, tint);
+    DrawTexturePro(tex, (Rectangle){ 0.0f, m, m, th }, (Rectangle){ dst.x, dst.y + ms, ms, dh }, z, 0.0f, tint);
+    DrawTexturePro(tex, (Rectangle){ w - m, m, m, th }, (Rectangle){ dst.x + dst.width - ms, dst.y + ms, ms, dh }, z, 0.0f, tint);
+    DrawTexturePro(tex, (Rectangle){ m, m, tw, th }, (Rectangle){ dst.x + ms, dst.y + ms, dw, dh }, z, 0.0f, tint);
+}
+
+void UI_DrawThreeSlice(Texture2D tex, Rectangle src, float capL, float capR, Rectangle dst, float scale, Color tint)
+{
+    const float cl = capL * scale, cr = capR * scale;
+    const float dh = src.height * scale;
+    const Vector2 z = { 0.0f, 0.0f };
+    float midDst = dst.width - cl - cr;
+    const float midSrc = src.width - capL - capR;
+    if (midDst < 0.0f) midDst = 0.0f;
+    DrawTexturePro(tex, (Rectangle){ src.x, src.y, capL, src.height }, (Rectangle){ dst.x, dst.y, cl, dh }, z, 0.0f, tint);
+    if (midDst > 0.0f && midSrc > 0.0f) {
+        DrawTexturePro(tex, (Rectangle){ src.x + capL, src.y, midSrc, src.height }, (Rectangle){ dst.x + cl, dst.y, midDst, dh }, z, 0.0f, tint);
+    }
+    DrawTexturePro(tex, (Rectangle){ src.x + src.width - capR, src.y, capR, src.height },
+                   (Rectangle){ dst.x + dst.width - cr, dst.y, cr, dh }, z, 0.0f, tint);
+}
+
 static void DrawTextAligned(Font font, const char *text, float x, float y, float size, float spacing, Color color, int align)
 {
     Vector2 sz = MeasureTextEx(font, text, size, spacing);
     if (align == 1) x -= sz.x * 0.5f;
     else if (align == 2) x -= sz.x;
     Color sh = { 0, 0, 0, (unsigned char)(color.a * 190 / 255) };
-    DrawTextEx(font, text, (Vector2){ x + 2.0f, y + 2.0f }, size, spacing, sh);
+    float off = size >= 36.0f ? 3.0f : 2.0f;
+    DrawTextEx(font, text, (Vector2){ x + off, y + off }, size, spacing, sh);
     DrawTextEx(font, text, (Vector2){ x, y }, size, spacing, color);
 }
 
@@ -262,13 +302,19 @@ static void DrawReloadBar(void)
     Player *p = &g_player;
     if (!p->reloading) return;
     const WeaponDef *d = &g_weaponDefs[p->weapon];
-    float t = 1.0f - p->reloadTimer / d->reloadTime;
-    t = Clamp(t, 0.0f, 1.0f);
+    float t = Clamp(1.0f - p->reloadTimer / d->reloadTime, 0.0f, 1.0f);
     float cx = SCREEN_W * 0.5f;
-    DrawRectangle((int)cx - 64, 466, 128, 12, (Color){ 8, 8, 14, 205 });
-    DrawRectangle((int)cx - 61, 469, 122, 6, (Color){ 40, 34, 30, 255 });
-    DrawRectangle((int)cx - 61, 469, (int)(122.0f * t), 6, (Color){ 238, 190, 108, 255 });
-    DrawTextAligned(g_fontHud, "装填中…", cx, 484.0f, 24.0f, 1.0f, (Color){ 240, 222, 184, 255 }, 1);
+    int bx = (int)cx - 66, by = 460;
+    DrawRectangle(bx - 3, by - 3, 138, 22, (Color){ 17, 19, 67, 240 });
+    DrawRectangle(bx - 3, by - 3, 138, 1, (Color){ 107, 105, 155, 255 });
+    DrawRectangle(bx - 3, by + 18, 138, 1, (Color){ 51, 35, 112, 255 });
+    DrawRectangle(bx, by, 132, 16, (Color){ 51, 35, 112, 255 });
+    int fw = (int)(128.0f * t);
+    if (fw > 0) {
+        DrawRectangle(bx + 2, by + 2, fw, 12, (Color){ 244, 161, 58, 255 });
+        DrawRectangle(bx + 2, by + 2, fw, 3, (Color){ 255, 210, 128, 255 });
+    }
+    DrawTextAligned(g_fontHud, "装填中…", cx, 484.0f, 24.0f, 1.0f, (Color){ 246, 230, 196, 255 }, 1);
 }
 
 static void DrawHud(void)
@@ -276,67 +322,68 @@ static void DrawHud(void)
     Player *p = &g_player;
     const float T = g_game.time;
     const float cx = SCREEN_W * 0.5f;
-    const float cy = SCREEN_H * 0.5f;
-    char buf[96], buf2[96];
 
-    /* ---- bottom status panel ---- */
-    DrawRectangle(0, 689, SCREEN_W, 111, (Color){ 9, 9, 15, 230 });
-    DrawRectangle(0, 685, SCREEN_W, 4, (Color){ 104, 88, 62, 255 });
-    DrawRectangle(0, 685, SCREEN_W, 1, (Color){ 168, 140, 92, 255 });
+    /* ---- bottom status plate: 9-slice pixel frame from the UI kit ---- */
+    DrawRectangle(0, 690, SCREEN_W, 110, (Color){ 17, 19, 67, 244 });
+    UI_DrawNineSlice(g_texUiPanelA, (Rectangle){ 0.0f, 684.0f, (float)SCREEN_W, 116.0f }, 24.0f, 1.0f,
+                     (Color){ 176, 170, 216, 255 });
+    DrawRectangle(0, 684, SCREEN_W, 2, (Color){ 244, 161, 58, 255 });
 
     /* health */
-    Color hpCol = (Color){ 230, 232, 214, 255 };
-    if (p->health <= 50.0f) hpCol = (Color){ 246, 196, 96, 255 };
+    Color hpCol = (Color){ 250, 244, 228, 255 };
+    if (p->health <= 50.0f) hpCol = (Color){ 244, 190, 96, 255 };
     if (p->health <= 25.0f) {
-        float pulse = 0.68f + 0.32f * sinf(T * 9.0f);
-        hpCol = (Color){ (unsigned char)(228 + 27 * pulse), (unsigned char)(58 * pulse), (unsigned char)(48 * pulse), 255 };
+        float pulse = 0.5f + 0.5f * sinf(T * 9.0f);
+        hpCol = (Color){ (unsigned char)(232 + 23 * pulse), (unsigned char)(44 + 26 * pulse), 46, 255 };
     }
-    DrawTexturePro(g_texIcon[ICON_HEALTH], (Rectangle){ 0, 0, 64, 64 }, (Rectangle){ 34, 714, 62, 62 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+    DrawTexturePro(g_texIcon[ICON_HEALTH], (Rectangle){ 0, 0, 64, 64 }, (Rectangle){ 34, 712, 62, 62 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+    char buf[96], buf2[96];
     snprintf(buf, sizeof(buf), "%d", (int)ceilf(p->health - 0.01f));
-    DrawTextAligned(g_fontBig, buf, 106.0f, 720.0f, 46.0f, 1.0f, hpCol, 0);
-    DrawTextAligned(g_fontHud, "生命", 108.0f, 770.0f, 20.0f, 1.5f, (Color){ 160, 152, 140, 255 }, 0);
+    DrawTextAligned(g_fontBig, buf, 106.0f, 712.0f, 48.0f, 1.0f, hpCol, 0);
+    DrawTextAligned(g_fontHud, "生命", 108.0f, 770.0f, 24.0f, 1.0f, (Color){ 210, 204, 236, 255 }, 0);
 
     /* armor */
-    Color arCol = p->armor > 0.5f ? (Color){ 158, 202, 244, 255 } : (Color){ 110, 110, 120, 255 };
-    DrawTexturePro(g_texIcon[ICON_ARMOR], (Rectangle){ 0, 0, 64, 64 }, (Rectangle){ 228, 714, 62, 62 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+    Color arCol = p->armor > 0.5f ? (Color){ 170, 214, 255, 255 } : (Color){ 130, 126, 160, 255 };
+    DrawTexturePro(g_texIcon[ICON_ARMOR], (Rectangle){ 0, 0, 64, 64 }, (Rectangle){ 228, 712, 62, 62 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
     snprintf(buf, sizeof(buf), "%d", (int)ceilf(p->armor - 0.01f));
-    DrawTextAligned(g_fontBig, buf, 300.0f, 720.0f, 46.0f, 1.0f, arCol, 0);
-    DrawTextAligned(g_fontHud, "护甲", 302.0f, 770.0f, 20.0f, 1.5f, (Color){ 160, 152, 140, 255 }, 0);
+    DrawTextAligned(g_fontBig, buf, 300.0f, 712.0f, 48.0f, 1.0f, arCol, 0);
+    DrawTextAligned(g_fontHud, "护甲", 302.0f, 770.0f, 24.0f, 1.0f, (Color){ 210, 204, 236, 255 }, 0);
 
     /* ammo + weapon */
     int w = p->weapon;
     const WeaponDef *wd = &g_weaponDefs[w];
-    DrawTexturePro(g_texWeaponUI[w], (Rectangle){ 0, 0, 112, 56 }, (Rectangle){ 428, 706, 140, 70 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
-    Color magCol = (Color){ 238, 232, 212, 255 };
-    if (p->mag[w] == 0) magCol = (Color){ 248, 92, 72, 255 };
-    else if (p->mag[w] <= wd->magSize / 4) magCol = (Color){ 246, 186, 92, 255 };
+    DrawTexturePro(g_texWeaponUI[w], (Rectangle){ 0, 0, 112, 56 }, (Rectangle){ 456, 712, 112, 56 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+    Color magCol = (Color){ 255, 240, 208, 255 };
+    if (p->mag[w] == 0) magCol = (Color){ 255, 104, 86, 255 };
+    else if (p->mag[w] <= wd->magSize / 4) magCol = (Color){ 244, 190, 96, 255 };
     snprintf(buf, sizeof(buf), "%d", p->mag[w]);
-    DrawTextAligned(g_fontBig, buf, 600.0f, 720.0f, 46.0f, 1.0f, magCol, 0);
-    Vector2 msz = MeasureTextEx(g_fontBig, buf, 46.0f, 1.0f);
+    DrawTextAligned(g_fontBig, buf, 600.0f, 712.0f, 48.0f, 1.0f, magCol, 0);
+    Vector2 msz = MeasureTextEx(g_fontBig, buf, 48.0f, 1.0f);
     snprintf(buf2, sizeof(buf2), "/ %d", p->reserve[w]);
-    DrawTextAligned(g_fontHud, buf2, 600.0f + msz.x + 12.0f, 742.0f, 28.0f, 1.0f, (Color){ 186, 178, 164, 255 }, 0);
-    DrawTextAligned(g_fontHud, wd->nameCN, 602.0f, 770.0f, 20.0f, 2.0f, (Color){ 196, 174, 130, 255 }, 0);
+    DrawTextAligned(g_fontHud, buf2, 600.0f + msz.x + 12.0f, 740.0f, 24.0f, 1.0f, (Color){ 208, 200, 232, 255 }, 0);
+    DrawTextAligned(g_fontHud, wd->nameCN, 602.0f, 770.0f, 24.0f, 1.0f, (Color){ 244, 196, 108, 255 }, 0);
 
     /* sigils (right side of the panel) */
     for (int i = 0; i < 3; i++) {
-        Color c = (i < p->sigils) ? WHITE : (Color){ 96, 94, 108, 120 };
+        Color c = (i < p->sigils) ? WHITE : (Color){ 90, 84, 128, 170 };
         DrawTexturePro(g_texIcon[ICON_SIGIL], (Rectangle){ 0, 0, 64, 64 },
-                       (Rectangle){ 952.0f + i * 50.0f, 716.0f, 48.0f, 48.0f }, (Vector2){ 0, 0 }, 0.0f, c);
+                       (Rectangle){ 952.0f + i * 50.0f, 714.0f, 48.0f, 48.0f }, (Vector2){ 0, 0 }, 0.0f, c);
     }
     snprintf(buf, sizeof(buf), "圣印 %d/3", p->sigils);
-    DrawTextAligned(g_fontHud, buf, 1110.0f, 724.0f, 26.0f, 1.0f,
-                    p->sigils >= 3 ? (Color){ 255, 216, 136, 255 } : (Color){ 200, 192, 224, 255 }, 0);
+    DrawTextAligned(g_fontHud, buf, 1110.0f, 726.0f, 24.0f, 1.0f,
+                    p->sigils >= 3 ? (Color){ 255, 210, 110, 255 } : (Color){ 214, 208, 244, 255 }, 0);
 
     /* ---- top-left: zone name ---- */
     const char *zone = World_ZoneName(p->pos);
-    DrawTextAligned(g_fontHeading, zone, 28.0f, 16.0f, 38.0f, 2.0f, (Color){ 236, 222, 194, 255 }, 0);
+    DrawRectangle(20, 12, 6, 36, (Color){ 244, 161, 58, 255 });
+    DrawTextAligned(g_fontHeading, zone, 36.0f, 12.0f, 36.0f, 2.0f, (Color){ 250, 236, 204, 255 }, 0);
 
     /* ---- top-right: kills + timer ---- */
     snprintf(buf, sizeof(buf), "击杀 %d / %d", g_game.kills, g_game.totalEnemies);
-    DrawTextAligned(g_fontHud, buf, (float)SCREEN_W - 28.0f, 20.0f, 26.0f, 1.0f, (Color){ 232, 222, 200, 255 }, 2);
+    DrawTextAligned(g_fontHud, buf, (float)SCREEN_W - 28.0f, 16.0f, 24.0f, 1.0f, (Color){ 248, 238, 214, 255 }, 2);
     Game_FormatTime(g_game.playTime, buf2, sizeof(buf2));
     snprintf(buf, sizeof(buf), "用时 %s", buf2);
-    DrawTextAligned(g_fontHud, buf, (float)SCREEN_W - 28.0f, 52.0f, 24.0f, 1.0f, (Color){ 196, 186, 170, 255 }, 2);
+    DrawTextAligned(g_fontHud, buf, (float)SCREEN_W - 28.0f, 46.0f, 24.0f, 1.0f, (Color){ 206, 198, 232, 255 }, 2);
 
     /* ---- objective (bottom centre above the panel) ---- */
     {
@@ -344,9 +391,9 @@ static void DrawHud(void)
         Vector2 osz = MeasureTextEx(g_fontHud, obj, 24.0f, 1.0f);
         float ox = cx - osz.x * 0.5f;
         float oy = 644.0f;
-        DrawRectangle((int)ox - 20, (int)oy - 5, (int)osz.x + 40, 36, (Color){ 8, 8, 14, 150 });
-        DrawRectangle((int)ox - 20, (int)oy - 5, 3, 36, (Color){ 180, 146, 86, 255 });
-        DrawTextAligned(g_fontHud, obj, cx, oy, 24.0f, 1.0f, (Color){ 226, 208, 166, 255 }, 1);
+        DrawRectangle((int)ox - 22, (int)oy - 6, (int)osz.x + 44, 38, (Color){ 17, 19, 67, 214 });
+        DrawRectangle((int)ox - 22, (int)oy - 6, 4, 38, (Color){ 244, 161, 58, 255 });
+        DrawTextAligned(g_fontHud, obj, cx, oy, 24.0f, 1.0f, (Color){ 244, 228, 190, 255 }, 1);
     }
 
     /* Reticle, hitmarker, streaks, and weapon lighting are drawn after post FX. */
@@ -359,24 +406,24 @@ static void DrawHud(void)
         if (g_dev.allSigils) strncat(devBuf, " · 万能圣印", sizeof(devBuf) - strlen(devBuf) - 1);
         if (g_dev.unlocked) strncat(devBuf, " · 全武器", sizeof(devBuf) - strlen(devBuf) - 1);
         if (g_dev.invulnerable || g_dev.infiniteAmmo || g_dev.oneShot || g_dev.allSigils || g_dev.unlocked) {
-            Vector2 dv = MeasureTextEx(g_fontHud, devBuf, 19.0f, 1.0f);
-            DrawTextAligned(g_fontHud, devBuf, cx - dv.x * 0.5f, 14.0f, 19.0f, 1.0f, (Color){ 148, 213, 190, 215 }, 0);
+            Vector2 dv = MeasureTextEx(g_fontHud, devBuf, 24.0f, 1.0f);
+            DrawTextAligned(g_fontHud, devBuf, cx - dv.x * 0.5f, 12.0f, 24.0f, 1.0f, (Color){ 148, 230, 196, 235 }, 0);
         }
     }
-    if (g_dev.infiniteAmmo) DrawTextAligned(g_fontHud, "∞", 411.0f, 713.0f, 37.0f, 1.0f, (Color){ 164, 223, 197, 255 }, 0);
+    if (g_dev.infiniteAmmo) DrawTextAligned(g_fontHud, "不限", 406.0f, 724.0f, 24.0f, 1.0f, (Color){ 164, 236, 200, 255 }, 0);
 
     /* ---- interaction prompt ---- */
     const char *prompt = Player_CurrentInteractPrompt();
     if (prompt[0] != 0) {
         bool locked = (p->interactKind == 2);
-        Vector2 psz = MeasureTextEx(g_fontHud, prompt, 27.0f, 1.0f);
-        float pw = psz.x + 52.0f, ph = 46.0f;
-        float px = cx - pw * 0.5f, py = 438.0f;
-        Color border = locked ? (Color){ 140, 96, 78, 235 } : (Color){ 226, 186, 110, 245 };
-        DrawRectangleRounded((Rectangle){ px - 3, py - 3, pw + 6, ph + 6 }, 0.25f, 6, (Color){ border.r, border.g, border.b, 150 });
-        DrawRectangleRounded((Rectangle){ px, py, pw, ph }, 0.25f, 6, (Color){ 10, 10, 17, 215 });
-        DrawTextAligned(g_fontHud, prompt, cx, py + 9.0f, 27.0f, 1.0f,
-                        locked ? (Color){ 226, 160, 128, 255 } : (Color){ 250, 232, 190, 255 }, 1);
+        Vector2 psz = MeasureTextEx(g_fontHud, prompt, 24.0f, 1.0f);
+        float pw = psz.x + 48.0f, ph = 46.0f;
+        float px = cx - pw * 0.5f, py = 436.0f;
+        DrawRectangle((int)px - 3, (int)py - 3, (int)pw + 6, (int)ph + 6,
+                      locked ? (Color){ 200, 80, 110, 235 } : (Color){ 244, 161, 58, 235 });
+        DrawRectangle((int)px, (int)py, (int)pw, (int)ph, (Color){ 17, 19, 67, 236 });
+        DrawTextAligned(g_fontHud, prompt, cx, py + 11.0f, 24.0f, 1.0f,
+                        locked ? (Color){ 255, 176, 150, 255 } : (Color){ 250, 232, 190, 255 }, 1);
     }
 
     /* ---- floating messages ---- */

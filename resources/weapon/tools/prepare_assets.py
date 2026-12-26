@@ -7,6 +7,7 @@ is authored here.
 Sources (see ../freedoom_src/COPYING.md and ../fx_src/SOURCES.md):
   * Freedoom weapon sprites (BSD-3-Clause) - pistol / shotgun / chaingun
   * OpenGameArt CC0 effect sprites - bullet hole, muzzle star, blood splat
+  * OpenGameArt CC0 tiny gun icons (congusbongus) - HUD weapon thumbnails
   * Kenney Particle Pack (CC0) - smoke puff particles
 
 Run from the project root:
@@ -43,10 +44,10 @@ def build_views():
     jobs = [
         ("pisga0.png", "view_pistol.png", 6),
         ("pisgb0.png", "view_pistol_fire.png", 6),
-        ("shtgb0.png", "view_shotgun.png", 5),
-        ("shtga0.png", "view_shotgun_fire.png", 5),
-        ("chgga0.png", "view_smg.png", 5),
-        ("chggb0.png", "view_smg_b.png", 5),
+        ("sht2a0.png", "view_shotgun.png", 7),
+        ("sht2b0.png", "view_shotgun_fire.png", 7),
+        ("chgga0.png", "view_smg.png", 6),
+        ("chggb0.png", "view_smg_b.png", 6),
     ]
     for src, dst, factor in jobs:
         out = upscale_nearest(SRC_FD / src, factor)
@@ -56,10 +57,16 @@ def build_views():
 
 def build_icons():
     W, H = 112, 56
-    # HUD thumbnails: whole Freedoom frames fitted to the 112x56 HUD slot.
-    for src, dst in [("pisga0.png", "weapon_pistol.png"), ("shtga0.png", "weapon_shotgun.png"), ("chgga0.png", "weapon_smg.png")]:
-        icon = Image.open(SRC_FD / src).convert("RGBA")
-        fit_canvas(icon, W, H, Image.Resampling.LANCZOS).save(RES / "ui" / dst)
+    # HUD thumbnails: tiny CC0 side-view gun icons (resources/ui/icons_src),
+    # mirrored to face the ammo counter and upscaled 4x with nearest filtering.
+    src_dir = RES / "ui" / "icons_src"
+    for src, dst in [("desert_hawk.png", "weapon_pistol.png"), ("seven-seven.png", "weapon_shotgun.png"), ("mg5000.png", "weapon_smg.png")]:
+        icon = Image.open(src_dir / src).convert("RGBA").transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        k = 4
+        big = icon.resize((icon.width * k, icon.height * k), Image.Resampling.NEAREST)
+        canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        canvas.alpha_composite(big, ((W - big.width) // 2, (H - big.height) // 2))
+        canvas.save(RES / "ui" / dst)
     print("icons 112x56")
 
 
