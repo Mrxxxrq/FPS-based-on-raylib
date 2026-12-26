@@ -1,3 +1,62 @@
+/*
+ * =============================================================================
+ *  黑曜堡 · OBSIDIAN KEEP —— 玩家：移动 / 武器 / 拾取 / 交互 / 第一人称表现（src/player.c）
+ * =============================================================================
+ *
+ *  本文件是体量最大的模块，负责玩家一侧的全部玩法与手感：
+ *
+ *  1) 角色状态（g_player，详见 game.h 的 Player 结构）
+ *     - 位置 pos 为"脚底中心"，相机高度 = eyeOffset（站立 1.65m / 下蹲 1.12m 平滑过渡）；
+ *     - yaw 约定：0 = 朝北(-Z)，正 = 顺时针（右/东）；pitch 向上为正。
+ *
+ *  2) 移动与物理（Player_Update 的 movement 段）
+ *     - WASD 相对朝向移动；Shift 冲刺（速度 5.56 → 仅前进有效）；Ctrl/C 下蹲（2.1m/s）；
+ *     - 速度用指数平滑趋近目标，空中加速度更低；X/Z 分轴碰撞（World_BlockedAt）；
+ *     - 空格跳跃（vy = 5.3），重力 15，落地时触发 landKick 镜头下沉与落地脚步声；
+ *     - 按速度驱动 bobPhase（镜头与武器摆动）与 stepTimer（脚步节拍，按脚下地板材质选音效）。
+ *
+ *  3) 武器系统
+ *     - g_weaponDefs[3] 是静态属性表（手枪 / 霰弹枪 / 冲锋枪），运行时状态在 Player 里；
+ *     - 切枪：Player_RequestWeapon 只做"请求"，UpdateWeapon 用两段状态机表现：
+ *       holstering（旧枪放下，equipPhase 1→0，到 0 时真正切换 weapon）→ equipPhase 0→1 举起；
+ *       期间可随时改请求（最后请求获胜），点当前槽位可取消收枪；
+ *     - 开火：FireWeapon 负责扣弹、后坐力、音效、枪口烟/光、对每颗弹丸调用 ResolveFiring；
+ *       霰弹枪 = 8 颗弹丸，每颗独立射线与伤害；手枪 / 冲锋枪单弹丸；
+ *     - ResolveFiring 优先级：Enemy_Raycast 命中敌人（且比场景更近）→ 敌人伤害 / 爆头 /
+ *       击杀反馈 / 血雾；否则 World_RaycastEx 命中可破坏道具 → World_DamageProp；否则墙面
+ *       火花 / 弹孔 / 烟尘；未命中给曳光。开发者一击必杀在此把伤害设为 99999；
+ *     - 装填：StartReload / UpdateWeapon（整匣装填，霰弹枪逐发上膛 + 上膛音效）。
+ *
+ *  4) 拾取与交互
+ *     - Player_CanPickup / Player_Pickup：拾取判定与效果（含开发者无敌下放宽满血拾取、
+ *       开发者解锁武器在重开时发放——见 Player_ResetForLevel）；
+ *     - UpdateInteraction：沿视线 1.95m 探门 / 铁闸 / 密墙，写 interactPrompt；
+ *       E 键或测试调用 Player_Interact 执行 World_OpenArea 并播对应音效 / 提示 / 落尘。
+ *
+ *  5) 反馈与表现
+ *     - Player_Damage：护甲吸收 50%，g_dev.invulnerable 时直接忽略；阵亡触发 STATE_DEAD；
+ *     - Player_GetCamera：叠加后坐力弹簧（kickPitch/kickYaw）、受伤 / 射击抖动、呼吸、
+ *       落地与 FOV 冲击（fovKick）；
+ *     - Player_DrawViewModel：在 1280×800 屏幕坐标上以底边中心为锚点绘制武器帧，叠加
+ *       摇摆 / 惯性 / 后坐 / 收枪 / 举枪 / 装填姿态、枪口火光（加色）与星形闪光；
+ *     - Player_DrawShotFeedback：准星（随散布张合）、命中 / 爆头 / 击杀标记、连击与文字提示；
+ *     - Player_DrawHitmarker 是独立的命中 X 标记。
+ *
+ *  调用关系：
+ *    Game_Update → Player_Update（STATE_PLAYING）
+ *    Game_StartNew → Level_ReloadLayoutAndSpawn → Player_ResetForLevel
+ *    Enemy_UpdateAll / EnemyFireShot → Player_Damage
+ *    Pickup_UpdateAll → Player_CanPickup → Player_Pickup
+ *    Render_Frame → Player_GetCamera / Player_DrawViewModel / Player_DrawShotFeedback / Player_DrawHitmarker
+ *    Game_DrawOverlay → Player_CurrentInteractPrompt / Player_DrawHitmarker（HUD 层）
+ *    dev.c → 直接读写 g_dev；QA / capture → Player_TestFire / Dev_TestReload / Player_Interact 等
+ *
+ *  维护提示：
+ *    - 武器数值改 g_weaponDefs 即可；新增武器需同步 game.h 的 SfxId / assets.c 的贴图与
+ *      音效表、render.c 的 HUD 布局以及字体 glyph 表。
+ *    - 任何新增中文文案都要更新 resources/fonts/ui_glyphs.txt。
+ * =============================================================================
+ */
 #include "game.h"
 #include <stdio.h>
 #include <string.h>
@@ -5,6 +64,13 @@
 
 Player g_player;
 
+/*
+ * g_weaponDefs —— 三把武器的静态属性表（下标即 Player.weapon 槽位）：
+ *   0 手枪   12/96  单发 22   散布 1.3°  间隔 0.33s  装填 1.05s 半自动  爆头 ×2.6
+ *   1 霰弹枪  6/36  8×11     散布 5.2°  间隔 0.80s  装填 1.60s 半自动  爆头 ×1.7（带距离衰减）
+ *   2 冲锋枪 32/160 单发 13   散布 2.7°  间隔 0.085s 装填 1.45s 全自动  爆头 ×2.0
+ * 字段含义见 game.h 的 WeaponDef 注释。
+ */
 const WeaponDef g_weaponDefs[3] = {
     /* nameCN, nameEN, magSize, maxReserve, pellets, damage, spreadDeg, fireDelay, reloadTime,
        autoFire, range, recoilPitch, recoilYaw, sound, viewTex, headMult */
@@ -13,23 +79,37 @@ const WeaponDef g_weaponDefs[3] = {
     { "冲锋枪", "SMG",     32, 160, 1, 13.0f, 2.7f, 0.085f, 1.45f, true, 36.0f, 0.85f, 0.70f, SFX_SMG,    2, 2.0f }
 };
 
+/* 空仓提示节流计时：避免连续扣空扳机时每帧弹"弹药耗尽！" */
 static float s_emptyMsgTimer = 0.0f;
 
+/* RandF —— [a,b) 随机浮点（武器后坐力 / 散布 / 脚步音高用） */
 static float RandF(float a, float b)
 {
     return a + (b - a) * ((float)rand() / (float)RAND_MAX);
 }
 
+/* ClampF —— 浮点夹取 */
 static float ClampF(float v, float lo, float hi)
 {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+/* Player_CurrentWeapon —— 返回当前手持武器槽位（HUD / 测试用） */
 int Player_CurrentWeapon(void)
 {
     return g_player.weapon;
 }
 
+/*
+ * Player_ResetForLevel —— 新开局 / 重开时重置玩家状态（由 Level_ReloadLayoutAndSpawn 调用）。
+ *
+ * 默认重置：出生在 (19.5, 32.2) 格（黑曜前庭），面朝北，生命 100 / 护甲 0，
+ *           仅手枪（12/48），无圣印，站立状态。
+ * 开发者解锁保留：若 g_dev.unlockedWeapons[i] 为真（本会话内用过"解锁全部武器"），
+ *   直接给予 owned[i] = true、满弹匣与满备弹 —— 这样重开后不会出现"能切出武器但
+ *   0 弹药、且拾取物因 unlockedWeapons 判断失效"的幽灵武器问题（见修复记录）。
+ * 注意：普通流程下 Player_Pickup 不写入 unlockedWeapons，所以捡过的武器重开会正常重置。
+ */
 void Player_ResetForLevel(void)
 {
     Player *p = &g_player;
@@ -65,11 +145,23 @@ void Player_ResetForLevel(void)
     s_emptyMsgTimer = 0.0f;
 }
 
+/* Player_AddShake —— 叠加镜头抖动强度（上限 1.6），供武器 / 受伤 / 铁闸开启调用 */
 void Player_AddShake(float amount)
 {
     g_player.shake = ClampF(g_player.shake + amount, 0.0f, 1.6f);
 }
 
+/*
+ * Player_Damage —— 玩家受伤入口（敌人子弹命中调用）。
+ *
+ * 规则：
+ *   - 已阵亡 / 非正伤害直接返回；
+ *   - g_dev.invulnerable（生命不减）时直接忽略，不扣血也不计受伤统计；
+ *   - 护甲先吸收 50% 伤害（最多等于剩余护甲），剩余扣生命；
+ *   - 累加 g_game.damageTaken（含护甲吸收部分）、触发 hurtFlash / shake / 音效；
+ *   - 生命 <= 0：置 dead、停止装填、清空竖直速度，弹出阵亡消息（状态切换由 game.c 检测 dead 后做）。
+ * 参数：from 伤害来源位置（目前只用于接口保留）。
+ */
 void Player_Damage(float dmg, Vector3 from)
 {
     (void)from;
@@ -100,6 +192,19 @@ void Player_Damage(float dmg, Vector3 from)
 /* ------------------------------------------------------------------------- */
 /* Pickups                                                                   */
 /* ------------------------------------------------------------------------- */
+/*
+ * Player_CanPickup —— 判断当前状态下能否拾取指定类型的拾取物（Pickup_UpdateAll 先调它）。
+ *
+ * 规则：
+ *   - 死亡 / g_dev.allSigils（万能圣印）下不可拾圣印；
+ *   - 绷带 / 药剂：生命 < 99.5；锁子甲：护甲 < 99.5；
+ *     ★ g_dev.invulnerable 时放宽为永远可拾（否则无敌玩家始终满血满甲，
+ *       木箱 / 油桶 / 长椅掉出的补给永远捡不起来）；
+ *   - 弹药：对应武器已拥有（owned）且备弹未达上限；
+ *   - 武器：尚未拥有该武器（开发者解锁的武器在开局即 owned，所以不会再被拾取）；
+ *   - 圣印：sigils < 3。
+ * 调用者：Pickup_UpdateAll（fx.c）、Player_Pickup、QA / capture 测试。
+ */
 bool Player_CanPickup(PickupKind kind)
 {
     Player *p = &g_player;
@@ -119,6 +224,19 @@ bool Player_CanPickup(PickupKind kind)
     }
 }
 
+/*
+ * Player_RequestWeapon —— 发起切枪请求（按键 1/2/3、滚轮、拾取新武器、测试调用）。
+ *
+ * 设计：请求与动画解耦——任何时刻只记录 switchTarget，由 UpdateWeapon 的收枪 / 举枪
+ * 状态机执行。规则：
+ *   - 死亡 / 槽位非法 / 未拥有（且非开发者解锁）→ 忽略；
+ *   - 正在收枪（holstering）时再按当前槽位 → 取消收枪（重新举起原武器）；
+ *   - 收枪途中请求别的槽位 → 直接改 switchTarget（最后请求获胜），并取消装填 / 上膛计时；
+ *   - 请求当前已举起的槽位 → 忽略；
+ *   - 否则进入 holstering（equipPhase 从当前值下落），同时取消装填与枪口火光、衰减 viewKick、
+ *     锁存扳机避免误开火。
+ * 调用者：Player_Update（按键 / 滚轮）、EquipWeapon（拾取新武器）。
+ */
 void Player_RequestWeapon(int slot)
 {
     Player *p = &g_player;
@@ -154,11 +272,23 @@ void Player_RequestWeapon(int slot)
     p->viewKick *= 0.2f;
 }
 
+/* EquipWeapon —— Player_Pickup 拾取新武器后的自动切枪：直接委托给 Player_RequestWeapon */
 static void EquipWeapon(Player *p, int w)
 {
     Player_RequestWeapon(w);
 }
 
+/*
+ * Player_Pickup —— 执行拾取效果（先经 Player_CanPickup 校验）。返回 true 表示成功。
+ *
+ * 各类型效果：
+ *   绷带 +15 生命 / 治疗药剂 +40 生命 / 锁子甲 +30 护甲（均封顶 100，各带专属提示与音效）；
+ *   手枪子弹 +18、霰弹 +8、SMG 弹 +40（封顶 maxReserve）；
+ *   霰弹枪 / 冲锋枪：置 owned = true、满弹匣、备弹至少 16 / 64，提示"获得新武器"并自动 EquipWeapon；
+ *     ★ 注意：这里不再写 g_dev.unlockedWeapons（只有 dev.c 的 GrantAllWeapons 才写）；
+ *   圣印：sigils++，集齐 3 枚时追加"沿大厅北侧石阶而上，开启铁闸"的引导消息。
+ * 调用者：Pickup_UpdateAll；测试脚本可直接调用。
+ */
 bool Player_Pickup(PickupKind kind)
 {
     Player *p = &g_player;
@@ -250,6 +380,13 @@ bool Player_Pickup(PickupKind kind)
 /* ------------------------------------------------------------------------- */
 /* Weapon helpers                                                            */
 /* ------------------------------------------------------------------------- */
+/*
+ * StartReload —— 开始装填（R 键、空弹匣自动装填、扣空扳机时调用）。
+ * 条件：未在装填 / 未在收枪 / 武器已举起（equipPhase >= 0.98）、弹匣未满，
+ *       且备弹 > 0 或开发者无限弹药（g_dev.infiniteAmmo）。
+ * 设置 reloading 与 reloadTimer = 武器 reloadTime，并播放装填起始音。
+ * 实际补弹在 UpdateWeapon 中 reloadTimer 归零时结算。
+ */
 static void StartReload(void)
 {
     Player *p = &g_player;
@@ -264,9 +401,29 @@ static void StartReload(void)
 }
 
 static void FireWeapon(void);
+/* 测试钩子：QA harness 用来直接触发装填 / 开火，绕过按键输入 */
 void Dev_TestReload(void) { StartReload(); }
 void Player_TestFire(void) { FireWeapon(); }
 
+/*
+ * ResolveFiring —— 解算"一颗弹丸"的命中结果（FireWeapon 对每颗弹丸各调一次）。
+ *
+ * 参数：d 武器定义；w 槽位；eye 射线起点（相机位置）；dir 单位方向（已含散布）；
+ *       muzzle 枪口位置（曳光起点）；p 玩家。
+ * 优先级与分支：
+ *   A) Enemy_Raycast 命中敌人且比场景命中更近（!rayHit || edist < tw）：
+ *        - 计算伤害：霰弹枪按距离线性衰减（1.05 - 0.55*(d/range)，夹在 0.40..1.0）；
+ *        - g_dev.oneShot 时伤害直接 99999；head 时乘 d->headMult；
+ *        - Enemy_TakeDamage 结算；判断是否本次造成击杀；
+ *        - 血雾 / 血花（爆头 / 击杀更多）、命中 / 击杀 / 爆头标记、击杀或爆头触顿帧与镜头震动；
+ *        - 曳光（霰弹仅部分弹丸画线）。
+ *   B) 场景命中（World_RaycastEx 的 outHit）：
+ *        - 命中的是可破坏道具（propIdx 有效且 hp > 0）：火花 / 碎屑 / 弹孔贴花（金属与否），
+ *          并调用 World_DamageProp 扣血（伤害用 d->damage，不乘爆头）；
+ *        - 否则是墙 / 地板 / 天花板：火花、弹孔贴花（floorHit 决定木/石外观）、烟尘。
+ *   C) 什么都没打到：单弹丸武器画一条 0.8 倍射程的曳光。
+ * 说明：rightAlign 是命中点相对屏幕右方向的投影，用来避免霰弹 8 颗弹丸同时画 8 条曳光。
+ */
 static void ResolveFiring(const WeaponDef *d, int w, Vector3 eye, Vector3 dir, Vector3 muzzle, Player *p)
 {
     bool rayHit = false, wall = false;
@@ -335,6 +492,21 @@ static void ResolveFiring(const WeaponDef *d, int w, Vector3 eye, Vector3 dir, V
     }
 }
 
+/*
+ * FireWeapon —— 开一枪（玩家侧的"扳机"实现）。
+ *
+ * 步骤：
+ *   1) 扣 1 发弹匣（无限弹药不扣）；shotsFired++；设置开火冷却、枪口火光计时、viewKick、
+ *      fovKick、smgCycle（冲锋枪两帧交替）、命中 / 连击状态复位；
+ *   2) 按脚下地板（'_' / 'w' 为木）选择"环境冲击声"（SFX_IMPACT_WOOD / STONE），
+ *      叠加武器枪声（音量与音高随机 ±3.5%）；
+ *   3) 后坐力写入 kickVelPitch / kickVelYaw（由 UpdateWeapon / Player_GetCamera 的弹簧回正）；
+ *   4) Enemy_AlertNoise 惊醒附近敌人（霰弹枪 19m / 手枪 15m / 冲锋枪 13m）；
+ *   5) 在枪口位置生成硝烟（霰弹枪三层叠加），叠加镜头震动；
+ *   6) 计算散布：三角分布随机偏移（霰弹略放大、其他略收紧），对每颗弹丸调用 ResolveFiring；
+ *   7) 结算命中：shotsHit++、命中标记、连击 / 伤害弹出、命中与击杀音效；未命中则清空连击。
+ * 调用者：Player_Update（扳机 + 条件判断）、Player_TestFire（测试）。
+ */
 static void FireWeapon(void)
 {
     Player *p = &g_player;
@@ -420,6 +592,18 @@ static void FireWeapon(void)
 /* ------------------------------------------------------------------------- */
 /* Interaction (doors, gate, secret wall)                                    */
 /* ------------------------------------------------------------------------- */
+/*
+ * UpdateInteraction —— 每帧探测准星（视线）1.95m 内是否有可交互的门 / 铁闸 / 密墙。
+ *
+ * 实现：从眼睛下方 1.25m 高度沿水平前向调用 World_Raycast（只碰到阻挡格才算），
+ *       命中后取命中点再往前 0.05m 的格子（t + eps 落入门格内部，t - eps 仍是玩家所在格），
+ *       按格字符分类并写入 interactKind / interactPrompt / interactCx,Cy：
+ *         'D' → kind 1「按 E 推开木门」
+ *         'S' → kind 4「按 E 推动密墙」（旧地图遗留，新地图无 S 格）
+ *         'X' → 集齐三圣印或万能圣印：kind 3「按 E 开启铁闸」；否则 kind 2 锁定提示（显示 x/3）
+ *       若此刻按下 E 键则立即调用 Player_Interact()。
+ * 调用者：Player_Update（每次移动 / 视角更新之后）。
+ */
 static void UpdateInteraction(Player *p)
 {
     p->interactKind = 0;
@@ -470,6 +654,17 @@ static void UpdateInteraction(Player *p)
 
 /* Execute the interaction currently under the crosshair.  Triggered by E above
  * and called directly by the AutoShot regression test. */
+/*
+ * Player_Interact —— 执行准星当前指向的交互（E 键或测试脚本直接调用）。
+ *
+ * 行为：
+ *   kind 1 木门   ：World_OpenArea(目标格) + SFX_DOOR + 消息「木门吱呀着打开了」+ 落尘；
+ *   kind 3 铁闸   ：World_OpenArea + SFX_GATE + 消息「铁闸缓缓升起——黑曜圣所就在前方！」+
+ *                   更大落尘 + 镜头震动 0.45；
+ *   kind 2 锁定   ：SFX_DRY_FIRE + 提示「铁闸纹丝不动——还缺 N 枚圣印」；
+ *   kind 4 密墙   ：World_OpenArea + SFX_SECRET + 消息 + 落尘 + 震动 0.3（旧地图功能保留）。
+ * 成功后清空 interactKind / prompt，避免重复触发。
+ */
 void Player_Interact(void)
 {
     Player *p = &g_player;
@@ -503,11 +698,25 @@ void Player_Interact(void)
 
 /* Re-run the interaction probe without pressing E (used by AutoShot to check
  * that a door in front of the player is detected). */
+/* Player_ProbeInteraction —— 不按 E 只刷新交互提示（AutoShot 回归测试用） */
 void Player_ProbeInteraction(void)
 {
     UpdateInteraction(&g_player);
 }
 
+/*
+ * UpdateWeapon —— 每帧推进武器状态机（切枪动画、装填、霰弹枪上膛），由 Player_Update 调用。
+ *
+ * 三阶段：
+ *   1) holstering：equipPhase 以 1/0.115 秒速率下落，到 0 时把 p->weapon 换成 switchTarget、
+ *      清零 viewKick / 部分 landKick，并播放切枪音（三把枪不同音高）；此阶段直接返回；
+ *   2) equipPhase < 1：以 1/0.155 秒速率上举到 1；此阶段直接返回，期间不能开火 / 装填；
+ *   3) 完全举起后：
+ *        · reloading：reloadTimer 递减；按进度 u 触发装填过程音（冲锋枪多次插匣声、
+ *          手枪 / 霰弹枪一次到位声）；归零时结算补弹（无限弹药直接满匣，否则从备弹转移）；
+ *          霰弹枪装完置 pumpTimer 触发上膛音效（两次 SFX_SHELL：后拉 0.74 音高 + 推回 0.91）；
+ *        · 霰弹枪开枪后的自动上膛音同样由 pumpTimer 驱动（recoil > 0.025 判定）。
+ */
 static void UpdateWeapon(Player *p, float dt)
 {
     if (p->holstering) {
@@ -570,6 +779,7 @@ static void UpdateWeapon(Player *p, float dt)
     }
 }
 
+/* Player_CurrentInteractPrompt —— 返回当前准星交互提示文本（空串表示不显示；HUD 绘制用） */
 const char *Player_CurrentInteractPrompt(void)
 {
     return g_player.interactPrompt;
@@ -577,6 +787,13 @@ const char *Player_CurrentInteractPrompt(void)
 
 /* Footsteps are surface-aware: plank floors, the red carpet and bare stone
  * each have their own four-shot CC0 set (see audio/SOURCES.md). */
+/*
+ * StepSoundAt —— 按玩家脚下地板格字符选择脚步音效组（variant 0..3 选组内变体）：
+ *   '_' / 'w'（木地板）→ SFX_STEP_WOOD1..4
+ *   'r'（红地毯）      → SFX_STEP_CARPET1..4
+ *   其余（石 / 石板 / 石阶等）→ SFX_STEP_STONE1..4
+ * 调用者：Player_Update（行走 / 冲刺 / 蹲行 / 跳跃 / 落地）。
+ */
 static SfxId StepSoundAt(const Player *p, int variant)
 {
     char c = World_Cell((int)floorf(p->pos.x / CELL), (int)floorf(p->pos.z / CELL));
@@ -588,6 +805,30 @@ static SfxId StepSoundAt(const Player *p, int variant)
 /* ------------------------------------------------------------------------- */
 /* Per-frame update                                                          */
 /* ------------------------------------------------------------------------- */
+/*
+ * Player_Update —— 玩家每帧逻辑总入口（仅 STATE_PLAYING 调用；顿帧时 dt 可能为 0）。
+ *
+ * 结构（自上而下）：
+ *   0) 已阵亡：仅衰减受伤闪屏与抖动后返回；
+ *   1) 计时器衰减：枪口火光、命中标记、受伤闪、射击冷却、fovKick、flashFade、连击、
+ *      爆头锁定、视角弹簧（kickPitch/kickYaw 为欠阻尼弹簧，由 FireWeapon 注入速度）、
+ *      healthEcho / armorEcho（HUD 血条残影）；然后调用 UpdateWeapon；
+ *   2) 视角：鼠标增量（开局 0.12s 内忽略以防误触；单帧夹 ±90px）× 0.0025 转 yaw/pitch，
+ *      方向键也可转视角，pitch 夹 ±1.25rad，yaw 折回 (-PI, PI]；
+ *   3) 移动：蹲（Ctrl/C）、WASD 归一化、Shift 冲刺（前进 / 未蹲 / 在地面）、
+ *      速度插值、X/Z 分轴碰撞、水平移动；空格跳跃（不蹲、在地面）、重力与落地判定
+ *      （落地触发 landKick 与落地脚步声）；
+ *   4) 脚步与镜头摆动：按水平速度推进 stepTimer / bobPhase；每 0.48s（按速度缩放）触发一次
+ *      StepSoundAt 脚步（蹲 0.22 / 走 0.42 / 冲刺 0.56；地毯 ×0.78；音高 ±7%），
+ *      冲刺时每步还会以 6.5m 半径惊动敌人（Enemy_AlertNoise）；
+ *   5) 后坐力弹簧积分；
+ *   6) 切枪输入：1/2/3（含小键盘）与滚轮（只跳过未拥有且非开发者解锁的槽位）；
+ *      举起且空弹匣时自动装填；R 手动装填；
+ *   7) 交互探测（UpdateInteraction，内部处理 E 键）；
+ *   8) 开火：全自动按住 / 半自动按下；triggerLatched 防止关面板 / 切枪后误触；
+ *      弹匣空且有备弹则自动装填，否则空枪音 + 节流提示「弹药耗尽！」；
+ *   9) 胜利判定：走进圣所传送门 (20.0, 1.95) 格半径 1.05m 内 → Game_SetState(STATE_VICTORY)。
+ */
 void Player_Update(float dt)
 {
     Player *p = &g_player;
@@ -766,6 +1007,12 @@ void Player_Update(float dt)
     }
 }
 
+/*
+ * Player_GetCamera —— 构造当前帧的第一人称相机（render.c 与 FireWeapon 的射线起点共用）。
+ * 叠加：走路上下摆动（bobY）、落地下沉（landKick）、受伤 / 射击抖动（多频正弦 × shake）、
+ *       后坐力偏移（kickPitch/kickYaw）、滚转（roll）；FOV = 64 + fovKick（开火瞬间冲击）。
+ * 相机位置 = 脚底 + eyeOffset + 摆动；朝向由 yaw / pitch 决定（0 朝 -Z）。
+ */
 Camera3D Player_GetCamera(void)
 {
     Player *p = &g_player;
@@ -805,6 +1052,13 @@ Camera3D Player_GetCamera(void)
 /* inertia, recoil, reload, holster, landing) is layered in window pixels so */
 /* the 1280x800 window keeps the sprites pixel-crisp (nearest filtering).    */
 /* ------------------------------------------------------------------------- */
+/*
+ * 第一人称武器绘制常量（1280×800 屏幕像素）：
+ *   kAnchorX / kAnchorY   各武器贴图底边中心的锚点（枪会从屏幕下方伸出来）；
+ *   kMuzzleIdleX / Y      待机帧枪口相对锚点的偏移；kMuzzleFireX / Y 为开火帧枪口偏移；
+ *   kFlashSize            各武器枪口火光贴图的绘制边长。
+ * 注：贴图本身来自 Freedoom（见 weapon/README.md），这里只做坐标适配。
+ */
 static const float kAnchorX[3] = { 892.0f, 648.0f, 892.0f };
 static const float kAnchorY[3] = { 820.0f, 826.0f, 800.0f };
 static const float kMuzzleIdleX[3] = { -30.0f, 0.0f, 0.0f };
@@ -813,6 +1067,7 @@ static const float kMuzzleFireX[3] = { 0.0f, 0.0f, 0.0f };
 static const float kMuzzleFireY[3] = { -384.0f, -356.0f, -300.0f };
 static const float kFlashSize[3] = { 170.0f, 330.0f, 100.0f };
 
+/* DrawViewFrame —— 以底边中心 (px,py) 为锚点绘制一张武器帧（可旋转 / 染色），点采样保持像素锐利 */
 static void DrawViewFrame(Texture2D tex, float px, float py, float rotDeg, Color tint)
 {
     float w = (float)tex.width, h = (float)tex.height;
@@ -820,6 +1075,21 @@ static void DrawViewFrame(Texture2D tex, float px, float py, float rotDeg, Color
                    (Vector2){ w * 0.5f, h }, rotDeg, tint);
 }
 
+/*
+ * Player_DrawViewModel —— 绘制第一人称武器视图（HUD 阶段调用，1280×800 屏幕坐标）。
+ *
+ * 逻辑：
+ *   - 阵亡或收枪到底（equipPhase <= 0.015）时不画；
+ *   - 举枪过程中若玩家已按住左键则锁存扳机（防止举枪完成瞬间走火）；
+ *   - 选帧：待机 g_texView[w]；开火且举稳：手枪 / 霰弹枪用 g_texViewFire，冲锋枪在
+ *     g_texViewFire / g_texViewB 间按 smgCycle 交替；
+ *   - 位置 = 锚点 + 待机摇摆（呼吸正弦 + 鼠标惯性 aimSway + 移动惯性 + bob）+ 后坐位移
+ *     + 收枪 / 举枪 / 装填 / 冲刺姿态偏移；旋转 = 后坐滚转 + 冲刺倾斜；
+ *   - 开火后数帧给武器贴图加一层暖色加色（flashFade），模拟枪口照亮枪身；
+ *   - 开火中在枪口位置（旋转坐标系下的 muzzle 偏移）用加色绘制 g_texMuzzle 火光，
+ *     霰弹枪再叠一个旋转的 g_texMuzzleStar 六角星。
+ * 调用者：Render_Frame（HUD 阶段的 Render_DrawViewModelLayer / Render_DrawViewModelInHud）。
+ */
 void Player_DrawViewModel(void)
 {
     Player *p = &g_player;
@@ -941,6 +1211,11 @@ void Player_DrawViewModel(void)
     }
 }
 
+/*
+ * Player_DrawHitmarker —— 屏幕中心绘制命中 X 标记（HUD 阶段由 Render_Frame 调用）。
+ * 颜色 / 尺寸：普通命中白色细线；爆头金橙色加粗；击杀红橙色更粗更长并带外扩圆环；
+ * 四个斜向线段的 gap 随剩余时间扩散，整体按 hitMarker 剩余寿命淡出。
+ */
 void Player_DrawHitmarker(void)
 {
     Player *p = &g_player;
@@ -969,6 +1244,17 @@ void Player_DrawHitmarker(void)
     }
 }
 
+/*
+ * Player_DrawShotFeedback —— 绘制准星与各类战斗文字反馈（HUD 阶段，Render_Frame 调用）。
+ *
+ * 内容：
+ *   1) 准星：四向刻度 + 中心点 + 深色描边，gap 随 aimSpread（开火后扩散、随后回缩）变化；
+ *      霰弹枪最宽、冲锋枪次之、手枪最紧；装填 / 举枪时中心下方显示小竖条指示；
+ *   2) 爆头徽标：headshotLock > 0 时在准星上方显示"爆头"；
+ *   3) 连击：combo > 1 时显示"N 连击"（4 连击以上变金色，伤害弹出时字号放大）；
+ *   4) 击杀 / 爆头标签："击杀" / "爆头击杀" / "爆头" 在准星下方弹出并上浮淡出。
+ * 只在 STATE_PLAYING 且开发者面板未打开时绘制准星与击杀标签。
+ */
 void Player_DrawShotFeedback(void)
 {
     Player *p = &g_player;

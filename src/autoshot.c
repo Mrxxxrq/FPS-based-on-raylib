@@ -1,3 +1,22 @@
+/*
+ * =============================================================================
+ *  黑曜堡 · OBSIDIAN KEEP —— 自动截图与交互回归脚本（src/autoshot.c）
+ * =============================================================================
+ *
+ *  仅在以 -DAUTOSHOT 编译时被 main() 调用（AutoShot_Run），不属于正式可执行文件。
+ *  作用：不依赖人工操作，驱动游戏走一遍"标题 → 出生 → 大厅 → 军械库 → 礼拜堂 →
+ *  石阶 → 圣所 → 暂停 / 帮助 / 阵亡 / 胜利"的固定路线，把每步画面保存为
+ *  screenshots/shot_XX_*.png，同时用日志（INTERACT TEST）回归 4 个关键交互：
+ *    · 南木门：站在前庭走廊准星对准门格 (19,24)(20,24)，应出现"按 E 推开木门"，
+ *      按 E 后两格打开且可穿过；
+ *    · 军械库木门 (10,17)(10,18)；
+ *    · 礼拜堂木门 (30,17)(30,18)；
+ *    · 北侧铁闸 (19,11)(20,11)：圣印为 0 时保持关闭（kind=2 锁定），设为 3 后可以开启（kind=3）。
+ *  注意：脚本里的坐标与新地图 castle.map 强绑定，改地图布局时需要同步更新。
+ *    ShotPlace 参数是"格坐标"，与 level.c 的布置习惯一致；每张截图前先 ShotSim
+ *    跑若干帧让敌人 AI / 动画进入目标状态，并清掉受伤闪屏 / 镜头震动保证画面干净。
+ * =============================================================================
+ */
 #include "game.h"
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +28,11 @@
 /* the project's screenshots/ folder (g_screenshotDir, resolved in main.c).  */
 /* It is NOT part of the normal executable.                                  */
 /* ------------------------------------------------------------------------- */
+/*
+ * ShotRender —— 渲染若干帧并截图保存到 screenshots/<shotName>。
+ * 细节：TakeScreenshot 读取的是最近一次 EndDrawing 呈现的缓冲，所以至少渲染 2 帧；
+ *       shotName 为 NULL 时只渲染不保存。
+ */
 static void ShotRender(int frames, const char *shotName)
 {
     /* TakeScreenshot() after EndDrawing() reads the buffer that was just
@@ -29,6 +53,10 @@ static void ShotRender(int frames, const char *shotName)
     }
 }
 
+/*
+ * ShotPlace —— 把玩家瞬移到格坐标 (cx,cz)、朝向 yawDeg（度，0=北）、俯仰 pitchDeg（度），
+ * 并清零速度、置为落地状态（避免镜头残留上一次的抖动 / 下落）。
+ */
 static void ShotPlace(float cx, float cz, float yawDeg, float pitchDeg)
 {
     Player *p = &g_player;
@@ -40,6 +68,11 @@ static void ShotPlace(float cx, float cz, float yawDeg, float pitchDeg)
     p->onGround = true;
 }
 
+/*
+ * ShotSim —— 推进若干帧"世界模拟"（只更新敌人与特效，不跑玩家输入），
+ * 结束后强制清掉玩家受击闪屏 / 抖动 / 后坐力并把生命回满、开火冷却清零，
+ * 让接下来的截图构图稳定、不被战斗反馈污染。
+ */
 static void ShotSim(int frames)
 {
     for (int i = 0; i < frames; i++) {
@@ -57,6 +90,11 @@ static void ShotSim(int frames)
     g_player.fireCooldown = 0.0f;
 }
 
+/*
+ * AutoShot_Run —— 自动回归主流程（14 个截图节点 + 4 组交互断言），由 main() 调用；
+ * 函数返回后 main() 直接进入退出清理。所有断言结果只写日志（TraceLog INFO / 终端），
+ * 由外部脚本比对关键字。
+ */
 void AutoShot_Run(void)
 {
     srand(20261226u);

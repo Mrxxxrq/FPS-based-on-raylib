@@ -1,3 +1,45 @@
+/*
+ * =============================================================================
+ *  黑曜堡 · OBSIDIAN KEEP —— 关卡布置（src/level.c）
+ * =============================================================================
+ *
+ *  本文件是整张关卡"摆在哪里、摆什么"的唯一数据源，配合 resources/maps/castle.map：
+ *    · BuildLevelGeometry()   光源（火把 / 火盆 / 额外补光）与固定道具（柱 / 台 / 祭坛 /
+ *                             木箱 / 油桶 / 长椅 / 工作台）的摆放，所有坐标以「格」为单位；
+ *    · SpawnAllEntities()     拾取物（圣印 / 武器 / 弹药 / 补给）与 14 名敌人的出生点；
+ *    · Level_OnPropDestroyed() 可破坏道具的掉落表（木箱 / 油桶 / 长椅）。
+ *
+ *  坐标系：
+ *    这里所有 Add 系列 / Pickup_Spawn / Enemy_Spawn 的 cx、cz 都是"格坐标"（1 格 = 2.2m），
+ *    而 AllocProp 的 y 已经是以米为单位的"底部高度"：落地物体 y = 0，
+ *    叠在别的物体上时 y = 下方物体高度（如木箱叠放 0 与 1.05）。
+ *    物件的 pos.xz = (cx*CELL, cz*CELL) 位于该格坐标点上（例如 16.5 表示格 (16,16) 的中心），
+ *    因此所有布置都天然贴地、贴墙、不悬空。AddTorchOnWall 则把壁灯放在指定格
+ *    某面墙前 0.07 格（避免精灵插进墙里）。
+ *
+ *  地图布局（40×36，北 = y 小）：
+ *    黑曜圣所(北, y1..7) ─ 石阶(19..20, y8..10) ─ 铁闸 X(19..20,y11) ─ 圆厅古堡大厅(x13..26,y12..23)
+ *       ├─ 西走廊(y17..18) ─ 木门 D(10,17..18) ─ 军械库(x3..9,y14..22)   [冲锋枪、圣印]
+ *       ├─ 东走廊(y17..18) ─ 木门 D(30,17..18) ─ 沉钟礼拜堂(x31..37,y13..23) [霰弹枪、圣印]
+ *       ├─ 大厅西南高台 (15.5,22.5)                                       [圣印]
+ *       └─ 南木门 D(19..20,24) ─ 前庭走廊(x19..20,y25..28) ─ 出生房黑曜前庭(x16..23,y29..34)
+ *
+ *  敌人构成：大厅 4 守卫 + 1 精锐；军械库 2 守卫；礼拜堂 2 精锐 + 2 守卫；
+ *            圣所 1 审判官(BOSS) + 2 精锐；共 14 名（g_game.totalEnemies）。
+ *  圣印位置：礼拜堂祭坛台上 (34.5,13.9,y=1.15)、军械库西北台 (4.5,21.5,y=0.9)、
+ *            大厅西南高台 (15.5,22.5,y=0.9)。
+ *  武器位置：冲锋枪 + SMG 弹在军械库 (4.5,19.5) / (3.5,20.5)；霰弹枪在礼拜堂 (34.5,15.5)。
+ *
+ *  调用关系：
+ *    Game_Init → Level_ReloadLayoutAndSpawn
+ *    Game_StartNew → Level_ReloadLayoutAndSpawn（重开一局：整关重新载入并重置统计）
+ *    World_DamageProp → Level_OnPropDestroyed（打碎道具时掉落）
+ *    FX_Update / Render_Frame / Enemy_UpdateAll 读取 g_torches[] / g_extraLights[] /
+ *    g_props[] 做光照、粒子、碰撞与绘制。
+ *  维护提示：改动摆设时只需改 BuildLevelGeometry / SpawnAllEntities；若移动了门或房间，
+ *  记得同步 world.c 的 World_ZoneName() 与 game.c 的 Game_ObjectiveText()。
+ * =============================================================================
+ */
 #include "game.h"
 #include <string.h>
 #include <stdio.h>
@@ -16,10 +58,18 @@ enum { LOOT_NONE = 0, LOOT_CRATE = 1, LOOT_BENCH = 2, LOOT_BARREL = 3 };
 /* Wall side of a floor cell that touches a wall (used to hang sconces). */
 enum { SIDE_N = 0, SIDE_S, SIDE_W, SIDE_E };
 
+/* 格子坐标 → 世界坐标（简单换算，三函数供 level 内部与外部取整/定位复用） */
 float Level_CellX(float cx) { return cx * CELL; }
 float Level_CellZ(float cz) { return cz * CELL; }
 Vector3 Level_CellPos(float cx, float cz) { return (Vector3){ cx * CELL, 0.0f, cz * CELL }; }
 
+/*
+ * AddTorch —— 登记一个光源 + 对应的火把/火盆精灵（写入 g_torches[]）。
+ * 参数：cx,cz 格坐标；y 火把底端高度（米）；scale 大小；brazier 落地火盆；
+ *       intensity / radius / col 供 World_LightAt 烘焙用的光照参数。
+ * 光照中心位置 light.pos 比精灵底端略高（壁灯 +0.95*scale，火盆 +1.15*scale）。
+ * 调用者：AddWallTorch / AddBrazier（火盆时）。
+ */
 static void AddTorch(float cx, float cz, float y, float scale, bool brazier, float intensity, float radius, Color col)
 {
     if (g_torchCount >= MAX_TORCHES) return;
@@ -35,6 +85,7 @@ static void AddTorch(float cx, float cz, float y, float scale, bool brazier, flo
     t->light.pos = (Vector3){ t->pos.x, brazier ? y + 1.15f * scale : y + 0.95f * scale, t->pos.z };
 }
 
+/* AddWallTorch —— AddTorch 的壁灯包装（brazier = false）。由 AddTorchOnWall 调用 */
 static void AddWallTorch(float cx, float cz, float y, float scale, float intensity, float radius, Color col)
 {
     AddTorch(cx, cz, y, scale, false, intensity, radius, col);
@@ -43,6 +94,12 @@ static void AddWallTorch(float cx, float cz, float y, float scale, float intensi
 /* Hang a sconce on the wall touching floor cell (fcx, fcz) on the given side.
  * The sprite sits a few centimetres in front of the wall face so it never
  * clips into the masonry. */
+/*
+ * AddTorchOnWall —— 把壁挂火把挂在地板格 (fcx,fcz) 的指定墙侧（SIDE_N/S/W/E）。
+ * 计算：格中心 = (fcx+0.5, fcz+0.5)，再向该侧偏移到距墙 0.07 格处：
+ *       北墙 cz = fcz+0.07，南墙 cz = fcz+0.93，西墙 cx = fcx+0.07，东墙 cx = fcx+0.93。
+ * 这样精灵贴墙但不穿模。调用者：BuildLevelGeometry 中所有壁灯。
+ */
 static void AddTorchOnWall(int fcx, int fcz, int side, float y, float scale, float intensity, float radius, Color col)
 {
     float cx = fcx + 0.5f, cz = fcz + 0.5f;
@@ -53,6 +110,13 @@ static void AddTorchOnWall(int fcx, int fcz, int side, float y, float scale, flo
     AddWallTorch(cx, cz, y, scale, intensity, radius, col);
 }
 
+/*
+ * AllocProp —— 在 g_props[] 分配一个道具并填默认值（solid=true，hp/maxHp=-1 不可破坏）。
+ * 参数：cx,cz 格坐标（内部乘 CELL）；y 底部高度（米）；sx,sy,sz 实际尺寸（米）；
+ *       tex 贴图编号（WorldTexId）；round 是否圆柱（油桶）；tint 基色。
+ * 返回：Prop 指针（池满返回 NULL）。
+ * 调用者：AddProp / AddCrate / AddBarrel / AddBench / AddBrazierBase。
+ */
 static Prop *AllocProp(float cx, float cz, float y, float sx, float sy, float sz, int tex, bool round, Color tint)
 {
     if (g_propCount >= MAX_PROPS) return NULL;
@@ -71,6 +135,10 @@ static Prop *AllocProp(float cx, float cz, float y, float sx, float sy, float sz
     return p;
 }
 
+/*
+ * AddBrazierBase —— 火盆的石质底座（不可碰撞的装饰圆柱，solid = false）：用桶形网格
+ * 和石阶贴图缩放而成；真正的火焰由 AddBrazier 里的 Torch（brazier=true）绘制。
+ */
 static void AddBrazierBase(float cx, float cz, float scale)
 {
     /* Non-solid carved stone bowl that carries the brazier flame. */
@@ -79,12 +147,18 @@ static void AddBrazierBase(float cx, float cz, float scale)
     if (p) p->solid = false;
 }
 
+/* AddBrazier —— 落地火盆：登记一个 brazier=true 的 Torch（底端 y = 0.05m）+ 石质底座 */
 static void AddBrazier(float cx, float cz, float scale, float intensity, float radius, Color col)
 {
     AddTorch(cx, cz, 0.05f, scale, true, intensity, radius, col);
     AddBrazierBase(cx, cz, scale);
 }
 
+/*
+ * AddExtraLight —— 添加一个没有实体精灵的额外静态光源（g_extraLights[]）。
+ * 用途：礼拜堂彩窗透入的冷色月光、圣所传送门的蓝光、门后区域的补光。
+ * 参数：cx,cz 格坐标；y 高度（米）；col / radius / intensity 同 StaticLight。
+ */
 static void AddExtraLight(float cx, float cz, float y, Color col, float radius, float intensity)
 {
     if (g_extraLightCount >= MAX_EXTRA_LIGHTS) return;
@@ -93,17 +167,24 @@ static void AddExtraLight(float cx, float cz, float y, Color col, float radius, 
     l->color = col; l->radius = radius; l->intensity = intensity;
 }
 
+/* AddProp —— AllocProp 的简写（不可破坏的固定布景：台子、工作台、祭坛等） */
 static void AddProp(float cx, float cz, float y, float sx, float sy, float sz, int tex, bool round, Color tint)
 {
     AllocProp(cx, cz, y, sx, sy, sz, tex, round, tint);
 }
 
+/* AddPillar —— 方柱：高 WALL_HEIGHT(4.4m) 的实心方块，阻挡移动与子弹 */
 static void AddPillar(float cx, float cz, float size, int tex, Color tint)
 {
     AddProp(cx, cz, 0.0f, size, WALL_HEIGHT, size, tex, false, tint);
 }
 
 /* Breakable wooden crate: drops supplies when shot apart. */
+/*
+ * AddCrate —— 可破坏木箱：40 HP，材质木（PROP_MAT_WOOD），掉落表 LOOT_CRATE。
+ * 参数 y 为底面高度：叠放时第二只木箱 y = 第一只的 size（如 1.05 / 1.1 / 0.88）。
+ * 底层被打碎时 World_DamageProp 会把叠在上面的木箱落到地面。
+ */
 static void AddCrate(float cx, float cz, float y, float size)
 {
     Prop *p = AllocProp(cx, cz, y, size, size, size, TEX_CRATE, false, (Color){ 236, 228, 216, 255 });
@@ -111,6 +192,7 @@ static void AddCrate(float cx, float cz, float y, float size)
 }
 
 /* Breakable metal drum. */
+/* AddBarrel —— 可破坏金属油桶：32 HP，材质金属（PROP_MAT_METAL），掉落表 LOOT_BARREL，圆柱网格 */
 static void AddBarrel(float cx, float cz, float diameter, float height)
 {
     Prop *p = AllocProp(cx, cz, 0.0f, diameter, height, diameter, TEX_BARREL, true, (Color){ 226, 226, 232, 255 });
@@ -118,12 +200,19 @@ static void AddBarrel(float cx, float cz, float diameter, float height)
 }
 
 /* Breakable wooden bench / pew. */
+/* AddBench —— 可破坏木质长椅 / 教堂长椅：70 HP，材质木，掉落表 LOOT_BENCH；用深木地板贴图 */
 static void AddBench(float cx, float cz, float sx, float sy, float sz, Color tint)
 {
     Prop *p = AllocProp(cx, cz, 0.0f, sx, sy, sz, TEX_FLOOR_WOOD_DARK, false, tint);
     if (p) { p->hp = p->maxHp = 70.0f; p->mat = PROP_MAT_WOOD; p->loot = LOOT_BENCH; }
 }
 
+/*
+ * BuildLevelGeometry —— 重置并摆放整关的固定内容：光源 + 台子 + 柱 + 可破坏道具。
+ * 顺序按地图区域自南向北：前庭 → 前庭走廊 → 古堡大厅 → 东西走廊 → 军械库 → 礼拜堂
+ * → 圣所石阶 → 黑曜圣所。调用者：Level_ReloadLayoutAndSpawn()。
+ * 注意：每次调用先清零 g_torchCount / g_extraLightCount / g_propCount 重新填充。
+ */
 static void BuildLevelGeometry(void)
 {
     g_torchCount = 0;
@@ -247,6 +336,13 @@ static void BuildLevelGeometry(void)
     AddExtraLight(20.0f, 1.7f, 1.9f, (Color){ 132, 165, 255, 255 }, 9.6f, 1.35f);
 }
 
+/*
+ * SpawnAllEntities —— 摆放拾取物与敌人（地图初始刷新点）。
+ * 拾取物按区域列出：古堡大厅 4 件、军械库 6 件（含冲锋枪与 SMG 弹药）、
+ * 礼拜堂 6 件（含霰弹枪）、黑曜圣所 3 件；敌人 14 名（见文件头构成说明）。
+ * 圣印的 baseY 分别为祭坛 1.15m、军械库台 0.9m、大厅高台 0.9m。
+ * 调用者：Level_ReloadLayoutAndSpawn()。
+ */
 static void SpawnAllEntities(void)
 {
     /* ------- Pickups ------- */
@@ -296,6 +392,20 @@ static void SpawnAllEntities(void)
 }
 
 /* Called by world.c the instant a breakable prop shatters: drop supplies. */
+/*
+ * Level_OnPropDestroyed —— 可破坏道具被打碎时的掉落表（由 World_DamageProp 调用）。
+ *
+ * 参数：p 被打碎的道具（读取 loot / pos）；at 世界中心坐标（当前未用，落点直接用脚底
+ *       XZ，让补给落在箱子原位）。掉落点会被 Pickup_SpawnWorld 推离墙体。
+ * 掉落规则（r = rand() % 100）：
+ *   LOOT_CRATE（木箱）：
+ *     r<28 手枪子弹；<46 绷带；<62 已拥有霰弹枪则霰弹否则手枪子弹；
+ *     <78 已拥有冲锋枪则 SMG 弹否则绷带；<91 护甲；否则治疗药剂。
+ *   LOOT_BARREL（油桶）：r<42 手枪子弹；<72 绷带；否则护甲。
+ *   LOOT_BENCH（长椅）：r<55 护甲；否则治疗药剂。
+ * 说明：掉落物是否"可拾取"由 Player_CanPickup 决定（例如满血时绷带不可捡，
+ *       但 g_dev.invulnerable 下放宽——见 player.c）。
+ */
 void Level_OnPropDestroyed(const Prop *p, Vector3 at)
 {
     (void)at;
@@ -318,6 +428,12 @@ void Level_OnPropDestroyed(const Prop *p, Vector3 at)
     }
 }
 
+/*
+ * Level_ResetDynamic —— 清空所有"随关卡重置"的动态对象与列表：
+ * 火把 / 额外光源 / 道具计数清零，FX_Reset、Pickups_Reset、Enemy_ResetAll。
+ * 调用者：当前由 Level_ReloadLayoutAndSpawn 内联完成，本函数作为独立复位入口保留
+ *         （供外部 harness / 未来"只清动态、不重载地图"的场景使用）。
+ */
 void Level_ResetDynamic(void)
 {
     g_torchCount = 0;
@@ -328,6 +444,18 @@ void Level_ResetDynamic(void)
     Enemy_ResetAll();
 }
 
+/*
+ * Level_ReloadLayoutAndSpawn —— 开始 / 重开一局时的完整关卡装载流程：
+ *   1) srand(20261226u) 固定随机种子（掉落与动画相位可复现）；
+ *   2) 清空火把 / 光源 / 道具计数，World_LoadMap 读入 maps/castle.map（门的打开状态全部复位）；
+ *   3) BuildLevelGeometry() 摆光源与道具；
+ *   4) World_RebuildNav() 建寻路阻挡表，FX_Reset / Pickups_Reset / Enemy_ResetAll 清场；
+ *   5) SpawnAllEntities() 生成拾取物与敌人；
+ *   6) Player_ResetForLevel() 重置玩家（恢复生命 / 位置 / 开发者解锁武器）；
+ *   7) World_RebuildVisuals() 生成整张地图的静态网格；
+ *   8) 清零本局统计（totalEnemies / kills / score / shots / damageTaken / playTime 等）。
+ * 调用者：Game_StartNew()（game.c）。
+ */
 void Level_ReloadLayoutAndSpawn(void)
 {
     srand(20261226u);
@@ -354,6 +482,10 @@ void Level_ReloadLayoutAndSpawn(void)
     g_game.clearDelay = 0.0f;
 }
 
+/*
+ * Level_PickupTexPath —— PickupKind → 拾取物贴图相对路径（历史接口，assets.c 里
+ * 维护了自己的一份等价表；本函数保留给测试 / 工具使用）。
+ */
 const char *Level_PickupTexPath(PickupKind kind)
 {
     static const char *paths[PICKUP_KIND_COUNT] = {

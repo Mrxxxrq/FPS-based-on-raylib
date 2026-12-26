@@ -1,3 +1,48 @@
+/*
+ * =============================================================================
+ *  黑曜堡 · OBSIDIAN KEEP —— 渲染管线：场景 / 精灵 / 后处理 / HUD（src/render.c）
+ * =============================================================================
+ *
+ *  一帧的完整渲染顺序（Render_Frame）：
+ *
+ *    1. 选相机：标题 / 帮助 → TitleCamera() 大厅环绕机位；阵亡 → 贴地倒毙机位；
+ *       其余 → Player_GetCamera()。并把相机 yaw 写入 g_spriteViewYaw（敌人选朝向列用）。
+ *    2. 上传全局着色器 uniform：雾颜色 / 距离 / 浓度（world / prop / sprite 三套）、
+ *       sprite 默认 tint / uvRect / alphaCut。
+ *    3. 3D 场景画到 640×400 的 g_target（低分辨率 RenderTexture）：
+ *         ClearBackground(夜空色) → BeginMode3D
+ *         DrawSky（天空筒）→ World_DrawBatches（墙 / 地 / 顶）→ World_DrawProps（道具）
+ *         → DrawLevelSprites（旗帜 / 传送门 / 火把与火焰）→ DrawEnemies（远到近排序）
+ *         → Pickup_DrawAll → FX_DrawImpacts（弹孔，参与深度）
+ *         → FX_DrawTracers（加色，独立批）→ 退出 3D
+ *         → FX_DrawParticles（在 640×400 目标内用 2D 投影绘制粒子 / 血花）
+ *    4. post.fs 放大到 1280×800：暗角 / 扫描线 / 受伤红闪 / 低血脉冲 / 枪口闪。
+ *       统一驱动量：time、damageFlash（hurtFlash ≤ 1，阵亡 0.55）、lowHealth（生命 < 35
+ *       时脉动，阵亡 0.85）、muzzle（开火余辉 / 装填末段微光）。
+ *       注：命中 / 击杀的 dmg / low 覆盖写在 SetShaderValue 之后（遗留顺序问题，
+ *           当前不生效；只有 muzzle 被重新上传，修改后处理反馈时请注意这里）。
+ *    5. 第一人称武器（Player_DrawViewModel）：在窗口坐标直接画，位于后处理之上、HUD 之下；
+ *       暂停 / 阵亡 / 开发者面板打开 / 收枪到底时不画。
+ *    6. HUD（DrawHud，仅 STATE_PLAYING）：底部状态板、左上区域名、右上击杀与计时、
+ *       底部目标条、装填进度条、开发者标记、交互提示、浮动消息（FX_DrawMessages）。
+ *    7. Render_DrawViewModelLayer：准星 / 命中 / 爆头 / 连击（Player_DrawShotFeedback），
+ *       放在 HUD 之后保证读数不被武器遮挡；开发者面板打开时隐藏。
+ *    菜单 / 暂停 / 帮助 / 结算 / 开发者面板由 game.c 的 Game_DrawOverlay 在 Render_Frame
+ *    之后绘制（最顶层）。
+ *
+ *  着色器与材质分工：
+ *    world.fs   静态世界网格：顶点色（World_LightAt 烘焙）× 贴图，叠加雾 + tint，
+ *               天空网格也复用它（DrawSky 把 fogDensity 临时置 0）。
+ *    prop.fs    道具：按局部坐标三向投影平铺贴图，再乘 tint（含烘焙光照）与雾。
+ *    sprite.fs  billboard：uvRect 子图 + alphaCut 镂空 + tint + 雾；共享 g_quadMesh。
+ *    post.fs    屏幕后处理。
+ *
+ *  追加顺序细节：
+ *    DrawBillboardCut 的矩阵 = Scale(w,h,1) · RotateY(面向相机) · Translate(pos)，即
+ *    四边形的底边中心落在 pos 上（火把 / 敌人 / 拾取物都以此贴地或贴锚点）。
+ *    DrawEnemies 用插入排序按水平距离从远到近绘制，避免近处敌人被远处盖住。
+ * =============================================================================
+ */
 #include "game.h"
 #include "rlgl.h"
 #include <stdio.h>
@@ -15,6 +60,7 @@ static const float FOG_START = 8.0f;
 static const float FOG_END = 46.0f;
 static const float FOG_DENSITY = 0.88f;
 
+/* Game_IsPlaying —— 当前是否处于正常游玩态（STATE_PLAYING），供 UI / 测试判断 */
 bool Game_IsPlaying(void)
 {
     return g_game.state == STATE_PLAYING;
@@ -23,6 +69,11 @@ bool Game_IsPlaying(void)
 /* ------------------------------------------------------------------------- */
 /* Sky cylinder (panorama)                                                   */
 /* ------------------------------------------------------------------------- */
+/*
+ * BuildSkyMesh —— 生成天空筒：36 段、半径 78m、y ∈ [-8, 30] 的开口圆筒，
+ * 贴图 g_texSky 水平平铺一圈（u 加 0.23 偏移避开接缝），顶点色全白。
+ * 材质在 Render_Init 中绑定 g_worldShader + g_texSky。
+ */
 static void BuildSkyMesh(void)
 {
     const int seg = 36;
@@ -61,6 +112,10 @@ static void BuildSkyMesh(void)
     UploadMesh(&s_skyMesh, false);
 }
 
+/*
+ * Render_Init —— 渲染模块初始化（main 在 Assets_Load 之后、Game_Init 之前调用）。
+ * 建立天空网格与 s_skyMat（world.fs + g_texSky），并把共享 quad 材质重置为白色。
+ */
 void Render_Init(void)
 {
     BuildSkyMesh();
@@ -71,6 +126,10 @@ void Render_Init(void)
     g_quadMat.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
 }
 
+/*
+ * Render_Shutdown —— 释放渲染模块自有资源（只 UnloadMesh(s_skyMesh)；
+ * s_skyMat 的贴图归 assets.c，不能用 UnloadMaterial 重复卸载）。
+ */
 void Render_Shutdown(void)
 {
     /* Only release the mesh here: UnloadMaterial() would also unload the
@@ -78,6 +137,10 @@ void Render_Shutdown(void)
     UnloadMesh(s_skyMesh);
 }
 
+/*
+ * DrawSky —— 以相机 XZ 为中心绘制天空筒（关闭背面剔除 / 临时关闭雾 / tint = 白）。
+ * 调用者：Render_Frame（BeginMode3D 后第一个绘制）。
+ */
 static void DrawSky(Vector3 camPos)
 {
     float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -95,6 +158,12 @@ static void DrawSky(Vector3 camPos)
 /* ------------------------------------------------------------------------- */
 /* Billboards                                                                */
 /* ------------------------------------------------------------------------- */
+/*
+ * DrawBillboardCut —— 核心 billboard 绘制：让单位四边形绕 Y 轴朝向相机，底边中心放在 pos。
+ * 参数：tex 贴图；uv 子矩形 (x,y,w,h)（图集选格）；pos 底边中心世界坐标；w/h 世界尺寸；
+ *       tint 颜色；cut alphaCut（低于此 alpha 的像素被 sprite.fs discard，用于镂空精灵）。
+ * 每次调用都写入 sprite.fs 的 tint / uvRect / alphaCut 并替换共享材质贴图后 DrawMesh。
+ */
 static void DrawBillboardCut(Texture2D tex, Vector4 uv, Vector3 pos, float w, float h, Color tint, float cut)
 {
     Vector3 toCam = { s_cam.position.x - pos.x, 0.0f, s_cam.position.z - pos.z };
@@ -111,6 +180,7 @@ static void DrawBillboardCut(Texture2D tex, Vector4 uv, Vector3 pos, float w, fl
     DrawMesh(g_quadMesh, g_quadMat, mat);
 }
 
+/* Render_DrawBillboard —— 对外公开的 billboard 接口（alphaCut 固定 0.45），供拾取物 / 敌人等调用 */
 void Render_DrawBillboard(Texture2D tex, Vector4 uv, Vector3 pos, float w, float h, Color tint)
 {
     DrawBillboardCut(tex, uv, pos, w, h, tint, 0.45f);
@@ -119,6 +189,15 @@ void Render_DrawBillboard(Texture2D tex, Vector4 uv, Vector3 pos, float w, float
 /* ------------------------------------------------------------------------- */
 /* World sprites: torches, flames, banners, portal                           */
 /* ------------------------------------------------------------------------- */
+/*
+ * DrawLevelSprites —— 绘制关卡内的场景精灵：
+ *   1) 大厅北墙铁闸两侧的两面旗帜（位置硬编码 16.5/23.5 格，贴墙前 0.14m）；
+ *   2) 圣所传送门 (20.0, 1.12 格，y=0.03)：两层 billboard + 脉动尺寸 + 加色辉光；
+ *   3) 全部火把 / 火盆：壁挂托架（g_texTorch，仅非火盆）+ 4 帧火焰图集循环
+ *      （frame = (t*11 + seed*3.1) & 3，每帧 0.25 宽），火焰尺寸随双频正弦闪烁，
+ *      再加一层偏暗的加色层模拟光晕。
+ * 调用者：Render_Frame（3D 阶段，道具之后、敌人之前）。
+ */
 static void DrawLevelSprites(void)
 {
     float t = g_game.time;
@@ -183,6 +262,13 @@ static void DrawLevelSprites(void)
 /* ------------------------------------------------------------------------- */
 /* Enemies + player weapons (billboard sprites)                              */
 /* ------------------------------------------------------------------------- */
+/*
+ * DrawEnemies —— 按水平距离"远 → 近"插入排序后绘制所有敌人精灵：
+ *   - Enemy_GetFrame 取得图集行列（8 列 × 7 行），UV 子矩形 = (col/8, row/7, 1/8, 1/7)；
+ *   - 尺寸 2.40m × scale；受击闪白（hurtFlash 期间 G/B 通道降低）；审判官略偏冷色；
+ *   - 开火计时 muzzleTimer > 0 且在开火朝向的枪口位置叠一枚加色火光（审判官橙色）。
+ * 调用者：Render_Frame（3D 阶段，DrawLevelSprites 之后）。
+ */
 static void DrawEnemies(void)
 {
     int order[MAX_ENEMIES];
@@ -250,6 +336,10 @@ static void DrawEnemies(void)
 /* ------------------------------------------------------------------------- */
 /* Pixel UI kit helpers (Dark Dwellers GUI, CC0)                             */
 /* ------------------------------------------------------------------------- */
+/*
+ * UI_DrawNineSlice —— 九宫格拉伸绘制（面板 / 边框）：把源图切成四角（固定 srcMargin*scale）
+ * 与四边 / 中心（拉伸），把 dst 区域铺满。调用者：DrawHud 底部状态板、game.c 菜单面板。
+ */
 void UI_DrawNineSlice(Texture2D tex, Rectangle dst, float srcMargin, float scale, Color tint)
 {
     const float w = (float)tex.width, h = (float)tex.height;
@@ -270,6 +360,10 @@ void UI_DrawNineSlice(Texture2D tex, Rectangle dst, float srcMargin, float scale
     DrawTexturePro(tex, (Rectangle){ m, m, tw, th }, (Rectangle){ dst.x + ms, dst.y + ms, dw, dh }, z, 0.0f, tint);
 }
 
+/*
+ * UI_DrawThreeSlice —— 水平三段拉伸（按钮 / 横幅）：左右端盖保持 capL / capR（源像素 × scale），
+ * 中间拉伸填满 dst，高度按 src.height * scale。调用者：game.c 的菜单按钮与标题横幅。
+ */
 void UI_DrawThreeSlice(Texture2D tex, Rectangle src, float capL, float capR, Rectangle dst, float scale, Color tint)
 {
     const float cl = capL * scale, cr = capR * scale;
@@ -286,6 +380,10 @@ void UI_DrawThreeSlice(Texture2D tex, Rectangle src, float capL, float capR, Rec
                    (Rectangle){ dst.x + dst.width - cr, dst.y, cr, dh }, z, 0.0f, tint);
 }
 
+/*
+ * DrawTextAligned —— 带投影的文字绘制：align 0 左对齐 / 1 居中 / 2 右对齐；
+ * 先画偏移 (2~3px) 的黑色投影再画正文，保证低分辨率像素字在亮背景上也可读。
+ */
 static void DrawTextAligned(Font font, const char *text, float x, float y, float size, float spacing, Color color, int align)
 {
     Vector2 sz = MeasureTextEx(font, text, size, spacing);
@@ -297,6 +395,10 @@ static void DrawTextAligned(Font font, const char *text, float x, float y, float
     DrawTextEx(font, text, (Vector2){ x, y }, size, spacing, color);
 }
 
+/*
+ * DrawReloadBar —— 准星下方（460px 处）的装填进度条：仅在 reloading 时显示，
+ * 进度按 1 - reloadTimer/reloadTime，下面写"装填中…"。
+ */
 static void DrawReloadBar(void)
 {
     Player *p = &g_player;
@@ -317,6 +419,22 @@ static void DrawReloadBar(void)
     DrawTextAligned(g_fontHud, "装填中…", cx, 484.0f, 24.0f, 1.0f, (Color){ 246, 230, 196, 255 }, 1);
 }
 
+/*
+ * DrawHud —— 游戏中 HUD（仅 STATE_PLAYING 时由 Render_Frame 调用）。
+ *
+ * 布局（1280×800）：
+ *   底部 y=684..800 状态板（9-slice 像素面板 g_texUiPanelA + 顶边橙线）：
+ *     左侧：生命图标 + 数值（≤50 变橙、≤25 红色脉动）+ "生命"；
+ *           护甲图标 + 数值 + "护甲"；
+ *     中部：当前武器图标 + 弹匣数（0 红色 / ≤1/4 橙色）+ "/ 备弹" + 武器中文名；
+ *     右侧：三枚圣印槽（已得高亮）+ "圣印 x/3"。
+ *   左上：橙色竖条 + 区域名（World_ZoneName）。
+ *   右上：击杀 x / 总敌人数、用时 mm:ss。
+ *   底部上方 y≈644：目标条（Game_ObjectiveText）居中带深色底。
+ *   y=436：交互提示（普通橙色边框，锁定的铁闸提示用红色边框与文字）。
+ *   其他：装填进度条、"开发者 · 各开关"标记（顶部居中）、无限弹药时的"不限"字样、
+ *         屏幕顶部消息（FX_DrawMessages）。
+ */
 static void DrawHud(void)
 {
     Player *p = &g_player;
@@ -433,6 +551,10 @@ static void DrawHud(void)
 /* ------------------------------------------------------------------------- */
 /* Cameras                                                                   */
 /* ------------------------------------------------------------------------- */
+/*
+ * TitleCamera —— 标题 / 帮助界面的环绕机位：在古堡大厅南侧（(20,22.5) 格附近）
+ * 缓慢左右摆动并微微起伏，看向北面的圆厅 / 石阶方向。
+ */
 static Camera3D TitleCamera(void)
 {
     float t = g_game.time;
@@ -450,6 +572,7 @@ static Camera3D TitleCamera(void)
     return cam;
 }
 
+/* TitleCameraForFx —— 给 FX_DrawImpacts 等需要"当前展示相机"的代码取标题机位（game.h 导出） */
 Camera3D TitleCameraForFx(void)
 {
     return TitleCamera();
@@ -458,6 +581,10 @@ Camera3D TitleCameraForFx(void)
 /* ------------------------------------------------------------------------- */
 /* Frame                                                                     */
 /* ------------------------------------------------------------------------- */
+/*
+ * Render_Frame —— 绘制一整帧（main 主循环每帧调用一次，位于 BeginDrawing/EndDrawing 之间）。
+ * 具体阶段见文件头"渲染管线"说明。参数：无（读取全局 g_game / g_player 等状态）。
+ */
 void Render_Frame(void)
 {
     Player *p = &g_player;
@@ -565,6 +692,10 @@ void Render_Frame(void)
 
 /* Reticle, hit marker and streak badges sit on the final window, above the
  * HUD panel, so they stay readable regardless of the viewmodel pose. */
+/*
+ * Render_DrawViewModelLayer —— HUD 之上的最后一层：准星 / 命中标记 / 爆头 / 连击文字。
+ * 开发者面板打开时隐藏。调用者：Render_Frame 末尾。
+ */
 void Render_DrawViewModelLayer(void)
 {
     if (!g_devUI.open) {

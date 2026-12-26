@@ -1,3 +1,51 @@
+/*
+ * =============================================================================
+ *  黑曜堡 · OBSIDIAN KEEP —— 敌人 AI 与精灵动画（src/enemy.c）
+ * =============================================================================
+ *
+ *  敌人三类（EnemyType → s_defs[] 属性表）：
+ *    ENEMY_GUARD      守卫        48 HP，速度 2.25，2 连发，得分 100
+ *    ENEMY_ELITE      精锐守卫    84 HP，速度 2.65，3 连发，得分 250
+ *    ENEMY_INQUISITOR 审判官(BOSS) 380 HP，体型 1.72×，5 连发，得分 1000
+ *  所有敌人共用同一套 8 方向精灵图集（守卫用 g_texEnemyGuard，精锐 / 审判官用
+ *  g_texEnemyElite），Enemy_GetFrame 按「朝向相对相机 yaw」+ 状态 + 行走帧选格。
+ *
+ *  AI 状态机（EnemyState）：
+ *    EST_IDLE   原地左右张望（homeYaw ± 0.28rad）；玩家进入视野（hasLOS 且距离
+ *               < sightRange）或贴脸 2.6m 内，或听到枪声（Enemy_AlertNoise）→ CHASE；
+ *    EST_CHASE  有视线且在攻击距离内：站定等待 fireCooldown 结束 → ATTACK；
+ *               有视线但太远：朝玩家直线走；无视线：沿 BFS 距离场（Enemy_RebuildField，
+ *               以玩家所在格为源点）走向值最小的相邻格；被卡住时侧向绕行；
+ *               同时用软分离力避免与同伴重叠；
+ *    EST_ATTACK 先瞄准 aimTime，再按 shotInterval 连发 burstCount 发后回 CHASE（进入冷却）；
+ *               期间若失去视线且距离 > 2.2m 立即回 CHASE；
+ *    EST_PAIN   受击硬直（爆头 0.34s / 普通 0.24s，审判官 0.22s），打断点射，结束后回 CHASE；
+ *    EST_DYING  0.62s 倒地动画（帧 5,0..5），完成后转 DEAD；
+ *    EST_DEAD   尸体帧（5,5），不再更新。
+ *  玩家阵亡后全体强制回到 IDLE 并恢复出生朝向（"驻军解散"）。
+ *
+ *  命中判定（玩家打敌人）：
+ *    Enemy_Raycast —— 每个敌人视为竖直圆柱（半径 radius+0.06，高 height），沿射线求交；
+ *    命中高度 > 身高 80% 判为爆头（outHead = true），由 player.c 乘爆头倍率。
+ *  敌人开火（EnemyFireShot）：
+ *    从敌人眼睛（身高 82%）朝玩家胸口发射，散布为三角分布（多数准、偶尔偏），
+ *    World_Raycast 求墙/道具阻挡距离，再用 RayHitsPlayer（玩家竖直圆柱，蹲下 1.38m /
+ *    站立 1.82m）判断是否命中；命中则 Player_Damage（距离 > 22m 衰减到 72%），
+ *    无论命中与否都生成曳光、火花 / 弹孔、枪口火光与枪声。
+ *
+ *  死亡（Enemy_TakeDamage 中 hp<=0）：
+ *    立即进入 DYING、kills++、score += 得分、播放死亡音效（审判官音高 0.62）、
+ *    血雾、Pickup_DropLoot 掉落、审判官额外弹提示"审判官倒下了！"。
+ *
+ *  调用关系：
+ *    Level_ReloadLayoutAndSpawn → Enemy_ResetAll / Enemy_Spawn
+ *    Game_Update（STATE_PLAYING）→ Enemy_UpdateAll(dt)
+ *    Player ResolveFiring → Enemy_Raycast → Enemy_TakeDamage
+ *    Player FireWeapon → Enemy_AlertNoise（枪声惊动附近 IDLE 敌人）
+ *    Render_Frame → Enemy_GetFrame / Enemy_GetTexture 绘制精灵
+ *    QA / 测试 → Enemy_GetBoss
+ * =============================================================================
+ */
 #include "game.h"
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +71,13 @@ typedef struct EnemyDef {
     int score;
 } EnemyDef;
 
+/*
+ * s_defs —— 三种敌人的属性表（下标 = EnemyType）：
+ *   nameCN 中文名；hp 生命；speed 移速(m/s)；scale 体型倍率（同时放大半径/身高/伤害范围）；
+ *   attackRange 开火距离；sightRange 待机发现距离；damage 单发伤害；
+ *   cooldown 两轮点射间冷却；aimTime 第一发前瞄准时间；shotInterval 点射内间隔；
+ *   burst 点射发数；spreadDeg 散布(度)；alertVol 警觉/开火音量基准；score 击杀得分。
+ */
 static const EnemyDef s_defs[3] = {
     /* ENEMY_GUARD */
     { "守卫", 48.0f, 2.25f, 1.00f, 15.0f, 15.5f, 7.0f, 1.55f, 0.42f, 0.30f, 2, 4.2f, 0.62f, 100 },
@@ -32,16 +87,19 @@ static const EnemyDef s_defs[3] = {
     { "审判官", 380.0f, 2.15f, 1.72f, 23.0f, 22.0f, 15.0f, 1.10f, 0.48f, 0.15f, 5, 3.4f, 0.95f, 1000 }
 };
 
+/* RandF —— [a,b) 随机浮点（本文件内部工具） */
 static float RandF(float a, float b)
 {
     return a + (b - a) * ((float)rand() / (float)RAND_MAX);
 }
 
+/* ClampF —— 浮点夹取 */
 static float ClampF(float v, float lo, float hi)
 {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+/* WrapAngle —— 把弧度角折回 (-PI, PI]，供朝向差 / 相对角计算使用 */
 static float WrapAngle(float a)
 {
     while (a > PI_F) a -= TAU;
@@ -50,11 +108,16 @@ static float WrapAngle(float a)
 }
 
 /* Yaw convention: 0 = north (-Z), positive turns clockwise towards east (+X). */
+/*
+ * YawTo —— 从 from 指向 to 的偏航角（弧度）。约定：0 = 北(-Z)，正 = 顺时针向 +X（东），
+ * 与 Player.yaw 及精灵 8 方向列的约定一致。
+ */
 static float YawTo(Vector3 from, Vector3 to)
 {
     return atan2f(to.x - from.x, -(to.z - from.z));
 }
 
+/* TurnToward —— 朝目标角按最大步进 maxStep（弧度）平滑转身，返回新角度 */
 static float TurnToward(float cur, float target, float maxStep)
 {
     float diff = WrapAngle(target - cur);
@@ -66,12 +129,20 @@ static float TurnToward(float cur, float target, float maxStep)
 /* ------------------------------------------------------------------------- */
 /* Lifecycle                                                                 */
 /* ------------------------------------------------------------------------- */
+/* Enemy_ResetAll —— 清空全部敌人槽位与计数（Level_ReloadLayoutAndSpawn 调用） */
 void Enemy_ResetAll(void)
 {
     memset(g_enemies, 0, sizeof(g_enemies));
     g_enemyCount = 0;
 }
 
+/*
+ * Enemy_Spawn —— 在格坐标 (cellX, cellZ) 生成一名敌人，初始朝向 yawDeg（度）。
+ * 从 g_enemies[] 找第一个 active == false 的槽位；按 s_defs[type] 填入属性，
+ * 半径 = 0.36*scale，身高 = 1.86*scale；随机化冷却、待机摆动相位与动画相位。
+ * 返回：false = 类型非法或敌人池已满（MAX_ENEMIES 40）。
+ * 调用者：level.c 的 SpawnAllEntities()。
+ */
 bool Enemy_Spawn(EnemyType type, float cellX, float cellZ, float yawDeg)
 {
     if (type < 0 || type > ENEMY_INQUISITOR) return false;
@@ -110,6 +181,7 @@ bool Enemy_Spawn(EnemyType type, float cellX, float cellZ, float yawDeg)
     return true;
 }
 
+/* Enemy_GetBoss —— 找到仍存活的审判官（非 DEAD / DYING），没有则返回 NULL（测试 / HUD 用） */
 Enemy *Enemy_GetBoss(void)
 {
     for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -119,6 +191,7 @@ Enemy *Enemy_GetBoss(void)
     return NULL;
 }
 
+/* Enemy_GetTexture —— 按类型取精灵图集：守卫用 g_texEnemyGuard，其余用 g_texEnemyElite */
 Texture2D Enemy_GetTexture(EnemyType type)
 {
     return (type == ENEMY_GUARD) ? g_texEnemyGuard : g_texEnemyElite;
@@ -127,6 +200,16 @@ Texture2D Enemy_GetTexture(EnemyType type)
 /* ------------------------------------------------------------------------- */
 /* Sprite frames                                                             */
 /* ------------------------------------------------------------------------- */
+/*
+ * Enemy_GetFrame —— 由敌人状态推导当前应显示的图集行列 (row, col)。
+ *
+ * 图集布局（8 方向列 × 状态行）：
+ *   列：根据 (facingYaw - g_spriteViewYaw) 归一化到 8 个方向之一，方向列 = (idx+4)&7，
+ *       即"敌人朝向相对相机的方向"决定看得到正面 / 侧面 / 背面；
+ *   行：0 待机；1..4 行走帧（walkFrame）；5 倒地 / 受击（DYING 用列 0..5 播倒地动画，
+ *       PAIN 用列 1，DEAD 用 5,5）；6 攻击（列 2 为枪口火光帧，列 1 为普通举枪）。
+ * 调用者：Render_Frame（绘制敌人精灵时）。
+ */
 void Enemy_GetFrame(const Enemy *e, int *row, int *col)
 {
     int r = 0, c = 0;
@@ -169,6 +252,13 @@ void Enemy_GetFrame(const Enemy *e, int *row, int *col)
 /* ------------------------------------------------------------------------- */
 /* Distance field (BFS from the player's cell)                               */
 /* ------------------------------------------------------------------------- */
+/*
+ * Enemy_RebuildField —— 以玩家位置为目标做 4 邻域 BFS，生成全图步数距离场 dist[y][x]。
+ *
+ * 细节：目标格不可走时尝试 8 邻域找最近可走格；不可达格保持 -1；
+ *       每帧由 Enemy_UpdateAll 重建一次（40×36=1440 格，开销很小），
+ *       供所有敌人在失去视线时沿距离场下坡寻路。
+ */
 void Enemy_RebuildField(Vector3 target, int dist[MAP_H][MAP_W])
 {
     static int qx[MAP_W * MAP_H], qy[MAP_W * MAP_H];
@@ -215,6 +305,12 @@ void Enemy_RebuildField(Vector3 target, int dist[MAP_H][MAP_W])
 /* ------------------------------------------------------------------------- */
 /* Combat helpers                                                            */
 /* ------------------------------------------------------------------------- */
+/*
+ * Enemy_Raycast —— 射线 vs 全部存活敌人的竖直圆柱（半径 radius+0.06），返回最近命中者。
+ * 输出：outDist 命中距离；outHead 命中高度是否 > 身高 80%（爆头）；outPoint 命中点。
+ * 说明：忽略 DEAD / DYING；圆柱底部从脚底 +0.05m 起算；返回 NULL 表示未命中任何敌人。
+ * 调用者：Player 的 ResolveFiring（每颗弹丸先于墙检测调用，见 player.c）。
+ */
 Enemy *Enemy_Raycast(Vector3 origin, Vector3 dir, float maxDist, float *outDist, bool *outHead, Vector3 *outPoint)
 {
     Enemy *best = NULL;
@@ -254,6 +350,12 @@ Enemy *Enemy_Raycast(Vector3 origin, Vector3 dir, float maxDist, float *outDist,
 
 static float s_alertCooldown = 0.0f;
 
+/*
+ * PlayAlertSound —— 播放警觉音（守卫 / 精锐用 SFX_ENEMY_ALERT 随机音高，审判官用
+ * SFX_INQ_ALERT 音高 0.86）。用 0.16s 全局冷却 s_alertCooldown 防止同时多声叠爆；
+ * 音量随距离衰减（30m 外最低 0.10）。调用者：Enemy_UpdateAll（IDLE 醒来）、
+ * Enemy_TakeDamage（IDLE 被打醒）。
+ */
 static void PlayAlertSound(Enemy *e, float dist)
 {
     if (s_alertCooldown > 0.0f) return;
@@ -268,6 +370,11 @@ static void PlayAlertSound(Enemy *e, float dist)
 }
 
 /* Test an enemy shot against the player's vertical body cylinder. */
+/*
+ * RayHitsPlayer —— 判断敌人子弹射线是否命中玩家竖直圆柱（半径 0.40m；
+ * 蹲下高度 1.38m / 站立 1.82m，底面从脚底 +0.05m 起）。命中时写 outT 并返回 true。
+ * 调用者：EnemyFireShot。
+ */
 static bool RayHitsPlayer(Vector3 o, Vector3 d, float maxT, float *outT)
 {
     const float R = 0.40f;
@@ -291,6 +398,17 @@ static bool RayHitsPlayer(Vector3 o, Vector3 d, float maxT, float *outT)
     return false;
 }
 
+/*
+ * EnemyFireShot —— 敌人开一枪（点射中的一发）。
+ *
+ * 步骤：
+ *   1) 计算朝玩家胸口的方向，叠加三角分布的水平 / 垂直散布（大多接近准星，偶尔打偏）；
+ *   2) World_Raycast 求场景（墙 + 道具）阻挡距离 tw；
+ *   3) RayHitsPlayer 在 [0, tw-0.02] 内判断是否打中玩家：命中 → Player_Damage
+ *      （>22m 衰减 72%），生成曳光与血雾；否则若打中墙体 → 曳光 + 火花 + 弹孔；
+ *   4) 置 muzzleTimer = 0.09 驱动精灵火光帧，播放 SFX_ENEMY_SHOT（审判官音高 0.70）。
+ * 调用者：Enemy_UpdateAll 的 EST_ATTACK 分支。
+ */
 static void EnemyFireShot(Enemy *e, const EnemyDef *def, Vector3 eye, Vector3 pchest, float dist)
 {
     Vector3 base = Vector3Normalize(Vector3Subtract(pchest, eye));
@@ -332,6 +450,20 @@ static void EnemyFireShot(Enemy *e, const EnemyDef *def, Vector3 eye, Vector3 pc
     Assets_PlaySfxPitch(SFX_ENEMY_SHOT, vol, pitchS);
 }
 
+/*
+ * Enemy_TakeDamage —— 对敌人造成一次伤害（由 Player 子弹命中后调用）。
+ *
+ * 流程：
+ *   1) 非法 / 已死敌人直接忽略；扣血、置 hurtFlash = 0.14（闪白）；
+ *   2) 处于 IDLE 被打 → 立刻转 CHASE 并播警觉音；
+ *   3) hp <= 0 → 进入 EST_DYING（清空点射与火光）、kills++、score += 类型得分、
+ *      按距离播放死亡音效（审判官 0.62 低吼）、血雾 10 颗、Pickup_DropLoot 掉落；
+ *      审判官死亡额外弹消息；
+ *   4) 否则计算受击硬直：爆头 / 单发 >= 20 / 30% 概率会打断点射，进入 EST_PAIN
+ *      （爆头 0.34s，普通 0.24s，审判官 0.22s），并播 SFX_ENEMY_PAIN（非审判官）。
+ * 参数：dmg 已乘爆头倍率后的伤害（倍率在 player.c 计算）；head 是否爆头；dir 子弹方向。
+ * 注意：oneShot 开发者选项不在这里处理，而是 player.c 直接把 dmg 设为 99999。
+ */
 void Enemy_TakeDamage(Enemy *e, float dmg, bool head, Vector3 dir)
 {
     if (!e || !e->active) return;
@@ -379,6 +511,10 @@ void Enemy_TakeDamage(Enemy *e, float dmg, bool head, Vector3 dir)
     }
 }
 
+/*
+ * Enemy_AlertNoise —— 枪声 / 噪声惊动：半径 radius 内所有 IDLE 敌人立刻转 CHASE
+ * （并随机化开火冷却，避免同帧一起开火）。玩家每次开火时调用（Player FireWeapon）。
+ */
 void Enemy_AlertNoise(Vector3 pos, float radius)
 {
     for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -396,6 +532,20 @@ void Enemy_AlertNoise(Vector3 pos, float radius)
 /* ------------------------------------------------------------------------- */
 /* Per-frame AI update                                                       */
 /* ------------------------------------------------------------------------- */
+/*
+ * Enemy_UpdateAll —— 每帧驱动全部敌人的 AI 与动画（Game_Update 的 STATE_PLAYING 调用）。
+ *
+ * 每帧顺序：
+ *   1) 以玩家为中心重建 BFS 距离场 field[][]；递减全局警觉音冷却；
+ *   2) 对每个 active 敌人：推进 animTime / 闪白 / 枪口火光计时；
+ *   3) DEAD 跳过；DYING 播放 0.62s 后转 DEAD；
+ *   4) 玩家已死：全体强制回 IDLE、面向出生方向左右张望，不再攻击；
+ *   5) 计算与玩家距离 dist、视线 hasLOS（<44m 且 World_HasLOS 通视）、期望朝向 wantYaw；
+ *   6) 按状态机分支（IDLE / PAIN / ATTACK / CHASE），细节见文件头说明；
+ *   7) CHASE 中移动、同伴软分离、卡住时侧向绕步、朝向平滑转动与行走帧 walkFrame 更新。
+ * 参数：dt 帧间隔（秒；顿帧 hitStop 时 game.c 会传 0 或跳过调用）。
+ * 调用者：Game_Update（STATE_PLAYING）、QA harness 的 step()。
+ */
 void Enemy_UpdateAll(float dt)
 {
     static int field[MAP_H][MAP_W];

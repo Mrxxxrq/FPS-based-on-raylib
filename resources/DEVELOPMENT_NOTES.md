@@ -4,6 +4,14 @@
 
 ---
 
+## 代码注释与交接文档（当前最新）
+
+- `src/` 下全部游戏源码（`game.h`、`main.c`、`game.c`、`player.c`、`enemy.c`、`world.c`、`level.c`、`fx.c`、`render.c`、`assets.c`、`dev.c`、`hud.c`、`autoshot.c` 及 3 个 QA 占位桩）补齐中文注释：每个文件顶部有模块总览 / 数据流 / 调用关系；每个函数前有职责、参数、输出与调用方说明；关键结构体字段与非显然逻辑均有行内说明。只加注释，不改任何行为（release 构建、34 项逻辑回归与 5 条交互回归均通过）。
+- 新增 **`resources/DEVELOPMENT_GUIDE.md`**：开发与交接总文档（仅覆盖 `src/` 与 `resources/`），包含目录地图、架构与模块依赖、每帧调用链、状态机图、坐标 / 地图字符约定、全部约 200 个函数的职责与调用方索引、武器 / 敌人 / 掉落数值表、渲染管线与 shader uniform、音频、关卡编辑指南、开发者模式语义、测试方法、已知技术债与交接清单。
+- raylib 模板与构建文件未改动；`resource_dir.h`、`application.rc` 保持模板原样。
+
+---
+
 ## 修复轮：门贴图与开发者模式拾取
 
 ### 1. 门不再像墙（`resources/textures/door_wood.png`、`door_gate.png`）

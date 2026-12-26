@@ -140,6 +140,7 @@ FPS/
 │  ├─ weapon/               武器与特效素材源（Freedoom / OpenGameArt / Kenney）及适配脚本
 │  ├─ textures/SOURCES.md   世界材质的 ambientCG assetId、来源与许可
 │  ├─ audio/SOURCES.md      全部音效的 OpenGameArt 来源、作者、许可与截取范围
+│  ├─ DEVELOPMENT_GUIDE.md  开发与交接文档：架构、每帧调用链、全部函数索引、数值与扩展指南
 │  └─ DEVELOPMENT_NOTES.md  各轮开发说明、素材来源与许可
 ├─ screenshots/             F12 与自动截图输出（未纳入版本库）
 ├─ build/ bin/ obj/         premake 工程与编译产物

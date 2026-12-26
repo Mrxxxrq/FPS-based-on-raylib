@@ -1,3 +1,37 @@
+/*
+ * =============================================================================
+ *  黑曜堡 · OBSIDIAN KEEP —— 全局公共头文件（game.h）
+ * =============================================================================
+ *
+ *  本文件是整个工程的唯一公共接口：所有常量、枚举、全局数据结构以及各模块
+ *  对外暴露的函数原型都在这里声明。整个游戏是单线程的 C99 + raylib 程序，
+ *  模块之间不通过回调 / 虚表解耦，而是通过这里的全局变量（g_*）与函数直接
+ *  协作，因此只要顺着本文件的声明即可找到任何功能的实现位置。
+ *
+ *  数据流总览（每帧）：
+ *
+ *    main.c 的帧循环
+ *      └─ Game_Update(dt)                     game.c  状态机 / 输入 / 各系统更新
+ *           ├─ 按 g_game.state 分支：标题 / 帮助 / 暂停 / 阵亡 / 胜利菜单
+ *           └─ STATE_PLAYING 时：
+ *                Player_Update(dt)             player.c  移动 / 跳跃 / 下蹲 / 开火 / 交互
+ *                  ├─ World_MoveActor / World_BlockedAt    world.c 碰撞与滑动
+ *                  ├─ FireWeapon → World_RaycastEx        命中（墙 / 地板 / 道具）
+ *                  │                 ├─ Enemy_Raycast     命中敌人
+ *                  │                 └─ World_DamageProp  破坏道具并掉落
+ *                  ├─ Player_ProbeInteraction / Player_Interact（E 开门 / 开铁闸）
+ *                  └─ StepSoundAt → Assets_PlaySfxPitch   按地面材质播放脚步
+ *                Enemy_UpdateAll(dt)           enemy.c   警觉 / 寻路 / 点射 / 死亡
+ *                Pickup_UpdateAll(dt)          fx.c      拾取物磁吸与入包
+ *                FX_Update(dt) / FX_UpdateMarks(dt)  fx.c 粒子 / 弹孔 / 血花
+ *                World_PruneProps(dt)          world.c   清理已销毁道具并重建寻路
+ *                UpdateAudio / 目标提示等
+ *      └─ Render_Frame()                       render.c 低分辨率世界 → post.fs 放大 → HUD
+ *      └─ Game_DrawOverlay()                   game.c   菜单 / 暂停 / 结算 / 开发者面板
+ *
+ *  渲染资源与全局变量在 assets.c、world.c、fx.c、dev.c 里定义，这里只做 extern。
+ * =============================================================================
+ */
 #ifndef OBSIDIAN_KEEP_GAME_H
 #define OBSIDIAN_KEEP_GAME_H
 
@@ -9,102 +43,119 @@
 #include "raymath.h"
 
 /* ------------------------------------------------------------------------- */
-/* Constants                                                                 */
+/* 常量与全局尺寸                                                             */
 /* ------------------------------------------------------------------------- */
+
+/* 窗口分辨率（逻辑分辨率 2 倍），实际 3D 画面先渲染到 RENDER_W×RENDER_H 的
+ * 低分辨率 RenderTexture（g_target），再由 post.fs 放大，得到复古像素颗粒感。 */
 #define SCREEN_W 1280
 #define SCREEN_H 800
 #define RENDER_W 640
 #define RENDER_H 400
+
+/* 地图格子尺寸：一格 2.2 m × 2.2 m，墙高 4.4 m。
+ * 因此一格墙面正好是 1:2 的竖长方形 —— 所有门的贴图都按 512×1024 制作。 */
 #define CELL 2.2f
 #define WALL_HEIGHT 4.4f
+/* 地图为固定 40×36 的字符网格（见 resources/maps/castle.map 与 world.c） */
 #define MAP_W 40
 #define MAP_H 36
 #define TAU 6.28318530718f
 #define PI_F 3.14159265359f
 
-#define MAX_ENEMIES 40
-#define MAX_PICKUPS 72
-#define MAX_PARTICLES 320
-#define MAX_FX_MARKS 24
-#define MAX_GORE_SPRITES 24
-#define MAX_TRACERS 40
-#define MAX_TORCHES 56
-#define MAX_PROPS 96
-#define MAX_EXTRA_LIGHTS 8
-#define MAX_MESSAGES 5
-#define MAX_WORLD_BATCHES 32
+/* 各类对象池的固定容量（全部是静态数组，不做动态分配，满了就丢弃/跳过） */
+#define MAX_ENEMIES 40        /* 敌人上限（当前关卡 14 个） */
+#define MAX_PICKUPS 72        /* 地图上同时存在的拾取物上限（含掉落） */
+#define MAX_PARTICLES 320     /* 粒子池 */
+#define MAX_FX_MARKS 24       /* 弹孔 / 命中贴花（Impact）池 */
+#define MAX_GORE_SPRITES 24   /* 血花 billboard 池 */
+#define MAX_TRACERS 40        /* 子弹曳光池 */
+#define MAX_TORCHES 56        /* 火把 / 火盆光源池 */
+#define MAX_PROPS 96          /* 道具（箱 / 桶 / 柱 / 长椅 …）池 */
+#define MAX_EXTRA_LIGHTS 8    /* 额外的点光源（彩窗月光等） */
+#define MAX_MESSAGES 5        /* 屏幕中央浮动消息条数 */
+#define MAX_WORLD_BATCHES 32  /* 世界静态网格按贴图合并的批次数上限 */
 
-#define PLAYER_RADIUS 0.30f
-#define PLAYER_EYE 1.65f
-#define PLAYER_CROUCH_EYE 1.12f
+/* 玩家碰撞与视高 */
+#define PLAYER_RADIUS 0.30f       /* 圆柱碰撞半径（米） */
+#define PLAYER_EYE 1.65f          /* 站立视点高度（米） */
+#define PLAYER_CROUCH_EYE 1.12f   /* 下蹲视点高度（米） */
 
-/* Path conventions (template: resource_dir.h)
- * main() calls SearchAndSetResourceDir("resources") before loading anything,
- * so the process working directory is resources/ for the rest of the run and
- * every asset path in the code is relative to it, e.g. "textures/wall_stone.png",
- * "shaders/world.vs", "audio/pistol.wav".  The keep's whole assets tree lives
- * in that one resources/ folder.
- * Screenshots are written to the project-level screenshots/ folder next to
- * resources/; main() resolves it once into g_screenshotDir (absolute, because
- * raylib prefixes relative export paths with the current directory). */
+/* 资源路径约定（模板 resource_dir.h）：
+ *   main() 在启动时调用 SearchAndSetResourceDir("resources")，它会把进程
+ *   工作目录切进 resources/，之后所有素材路径都是相对 resources/ 的路径，
+ *   例如 "textures/wall_stone.png"、"shaders/world.vs"、"audio/pistol.wav"。
+ *   整个游戏的素材树都在这一个 resources/ 目录下。
+ *   截图则写到工程根目录下与 resources/ 平级的 screenshots/ 文件夹；因为
+ *   raylib 的相对导出路径会拼到当前工作目录上，main() 会把它解析成绝对
+ *   路径存进 g_screenshotDir。 */
 #define SHOT_DIR_MAX 512
 
 /* ------------------------------------------------------------------------- */
-/* Enumerations                                                              */
+/* 枚举                                                                       */
 /* ------------------------------------------------------------------------- */
+
+/* 游戏状态机的状态。切换统一走 Game_SetState()（game.c），它会重置计时、
+ * 菜单选中项并同步光标显示。 */
 typedef enum GameState {
-    STATE_TITLE = 0,
-    STATE_HELP,
-    STATE_PLAYING,
-    STATE_PAUSED,
-    STATE_DEAD,
-    STATE_VICTORY
+    STATE_TITLE = 0,   /* 标题画面 */
+    STATE_HELP,        /* 玩法 / 键位说明 */
+    STATE_PLAYING,     /* 正常游玩 */
+    STATE_PAUSED,      /* 暂停菜单（按 Esc）；开发者面板也从这里"借用"暂停态 */
+    STATE_DEAD,        /* 阵亡结算 */
+    STATE_VICTORY      /* 通关结算 */
 } GameState;
 
+/* 世界贴图编号：g_texWorld[] 与 world.c 中的材质批次（Batch）都按这个序号索引。
+ * 新增贴图时要同步修改：本枚举、assets.c 的 worldPaths[]、textures/SOURCES.md。 */
 typedef enum WorldTexId {
-    TEX_WALL_STONE = 0,
-    TEX_WALL_STONE_ROUGH,
-    TEX_WALL_BRICK,
-    TEX_WALL_DARK,
-    TEX_WALL_CURSED,
-    TEX_WALL_SECRET,
-    TEX_WALL_WINDOW,
-    TEX_DOOR_WOOD,
-    TEX_DOOR_GATE,
-    TEX_FLOOR_COBBLE,
-    TEX_FLOOR_FLAG,
-    TEX_FLOOR_WOOD,
-    TEX_FLOOR_WOOD_DARK,
-    TEX_FLOOR_TILE,
-    TEX_FLOOR_CRYPT,
-    TEX_FLOOR_CARPET,
-    TEX_FLOOR_STEP,
-    TEX_CEIL_WOOD,
-    TEX_CEIL_STONE,
-    TEX_CRATE,
-    TEX_BARREL,
-    TEX_COUNT
+    TEX_WALL_STONE = 0,   /* '#' 普通石砖墙 */
+    TEX_WALL_STONE_ROUGH, /* 'H' 粗石墙（前庭 / 礼拜堂） */
+    TEX_WALL_BRICK,       /* 'B' 红砖墙（军械库） */
+    TEX_WALL_DARK,        /* 'C' 深色墙（石阶夹墙 / 圣所外墙） */
+    TEX_WALL_CURSED,      /* 'K' 黑曜岩墙（圣所内墙） */
+    TEX_WALL_SECRET,      /* 'S' 密墙（历史遗留字符，新地图未使用） */
+    TEX_WALL_WINDOW,      /* 'W' 礼拜堂彩窗 */
+    TEX_DOOR_WOOD,        /* 'D' 木门（可被 E 推开） */
+    TEX_DOOR_GATE,        /* 'X' 铁闸（需三枚圣印或万能圣印开启） */
+    TEX_FLOOR_COBBLE,     /* '.' 户外 / 旧版鹅卵石地面（唯一被判定为"露天"的地板字符） */
+    TEX_FLOOR_FLAG,       /* ',' 大厅石板地 */
+    TEX_FLOOR_WOOD,       /* '_' 木地板（前庭 / 军械库） */
+    TEX_FLOOR_WOOD_DARK,  /* 'w' 深色木地板 */
+    TEX_FLOOR_TILE,       /* ';' 礼拜堂彩色石砖地 */
+    TEX_FLOOR_CRYPT,      /* ':' 圣所深色铺地 */
+    TEX_FLOOR_CARPET,     /* 'r' 大厅红地毯 */
+    TEX_FLOOR_STEP,       /* '=' 圣所石阶（新增字符，见 world.c） */
+    TEX_CEIL_WOOD,        /* 木地板房间的木质天花板 */
+    TEX_CEIL_STONE,       /* 其余室内房间的石质天花板 */
+    TEX_CRATE,            /* 木箱道具贴图（非墙面批次，供 Prop.tex 引用） */
+    TEX_BARREL,           /* 油桶道具贴图 */
+    TEX_COUNT             /* 贴图数量哨兵 */
 } WorldTexId;
 
+/* 拾取物种类。Player_CanPickup / Player_Pickup / Pickup_DrawAll 都以它区分。 */
 typedef enum PickupKind {
-    PICKUP_HEALTH_S = 0,
-    PICKUP_HEALTH_L,
-    PICKUP_ARMOR,
-    PICKUP_AMMO_BULLETS,
-    PICKUP_AMMO_SHELLS,
-    PICKUP_AMMO_SMG,
-    PICKUP_WEAPON_SHOTGUN,
-    PICKUP_WEAPON_SMG,
-    PICKUP_SIGIL,
+    PICKUP_HEALTH_S = 0,    /* 绷带：+15 生命 */
+    PICKUP_HEALTH_L,        /* 治疗药剂：+40 生命 */
+    PICKUP_ARMOR,           /* 锁子甲：+30 护甲 */
+    PICKUP_AMMO_BULLETS,    /* 手枪子弹：+18 备弹 */
+    PICKUP_AMMO_SHELLS,     /* 霰弹：+8 备弹（需已拥有霰弹枪） */
+    PICKUP_AMMO_SMG,        /* 冲锋枪弹：+40 备弹（需已拥有冲锋枪） */
+    PICKUP_WEAPON_SHOTGUN,  /* 新武器：霰弹枪 */
+    PICKUP_WEAPON_SMG,      /* 新武器：冲锋枪 */
+    PICKUP_SIGIL,           /* 黑曜圣印（3 枚开门） */
     PICKUP_KIND_COUNT
 } PickupKind;
 
+/* 敌人类型：决定属性表、精灵图集与掉落表。 */
 typedef enum EnemyType {
-    ENEMY_GUARD = 0,
-    ENEMY_ELITE,
-    ENEMY_INQUISITOR
+    ENEMY_GUARD = 0,   /* 守卫：普通近战距离点射 */
+    ENEMY_ELITE,       /* 精锐守卫：血量与爆发更高 */
+    ENEMY_INQUISITOR   /* 审判官（BOSS）：体型 1.72×，短点射压制 */
 } EnemyType;
 
+/* 敌人 AI 状态。IDLE → (听到枪声 / 看见玩家) → CHASE → ATTACK → DEAD；
+ * 受击短暂进入 PAIN，死亡先播 DYING 动画再转 DEAD。 */
 typedef enum EnemyState {
     EST_IDLE = 0,
     EST_CHASE,
@@ -114,6 +165,8 @@ typedef enum EnemyState {
     EST_DEAD
 } EnemyState;
 
+/* 音效编号：g_sfx[] 的索引，与 assets.c 中文件名一一对应（见 SfxId -> 文件表）。
+ * 脚步按地面材质分三组各 4 个变体（石 / 木 / 地毯），由 player.c 的 StepSoundAt 选择。 */
 typedef enum SfxId {
     SFX_PISTOL = 0,
     SFX_SHOTGUN,
@@ -121,20 +174,20 @@ typedef enum SfxId {
     SFX_ENEMY_SHOT,
     SFX_DRY_FIRE,
     SFX_HITMARKER,
-    SFX_ENEMY_ALERT,
-    SFX_ENEMY_PAIN,
-    SFX_ENEMY_DEATH,
-    SFX_INQ_ALERT,
+    SFX_ENEMY_ALERT,       /* 守卫 / 精锐警觉 */
+    SFX_ENEMY_PAIN,        /* 敌人受击 */
+    SFX_ENEMY_DEATH,       /* 敌人死亡 */
+    SFX_INQ_ALERT,         /* 审判官特殊低吼 */
     SFX_PLAYER_HURT,
-    SFX_STEP_STONE1,
+    SFX_STEP_STONE1,       /* 石质地面脚步 ×4 */
     SFX_STEP_STONE2,
     SFX_STEP_STONE3,
     SFX_STEP_STONE4,
-    SFX_STEP_WOOD1,
+    SFX_STEP_WOOD1,        /* 木质地面脚步 ×4 */
     SFX_STEP_WOOD2,
     SFX_STEP_WOOD3,
     SFX_STEP_WOOD4,
-    SFX_STEP_CARPET1,
+    SFX_STEP_CARPET1,      /* 地毯脚步 ×4 */
     SFX_STEP_CARPET2,
     SFX_STEP_CARPET3,
     SFX_STEP_CARPET4,
@@ -145,20 +198,21 @@ typedef enum SfxId {
     SFX_PICK_ARMOR,
     SFX_PICK_SIGIL,
     SFX_VICTORY,
-    SFX_DOOR,
-    SFX_GATE,
-    SFX_SECRET,
+    SFX_DOOR,              /* 木门开启 */
+    SFX_GATE,              /* 铁闸开启 */
+    SFX_SECRET,            /* 推开密墙（旧功能，保留） */
     SFX_UI_MOVE,
     SFX_UI_SELECT,
-    SFX_IMPACT_STONE,
-    SFX_IMPACT_WOOD,
-    SFX_IMPACT_KILL,
-    SFX_SHELL,
-    SFX_CRATE_BREAK,
-    SFX_BARREL_BREAK,
+    SFX_IMPACT_STONE,      /* 子弹打墙 / 地面（石质） */
+    SFX_IMPACT_WOOD,       /* 子弹打木箱 / 射击时脚下为木板 */
+    SFX_IMPACT_KILL,       /* 击杀提示音 */
+    SFX_SHELL,             /* 霰弹枪上膛 */
+    SFX_CRATE_BREAK,       /* 木箱破碎（新增） */
+    SFX_BARREL_BREAK,      /* 油桶破碎（新增） */
     SFX_COUNT
 } SfxId;
 
+/* HUD 图标编号，对应 resources/sprites/icon_*.png。 */
 typedef enum IconId {
     ICON_HEALTH = 0,
     ICON_ARMOR,
@@ -169,86 +223,101 @@ typedef enum IconId {
 } IconId;
 
 /* ------------------------------------------------------------------------- */
-/* Game-level state                                                          */
+/* 全局状态                                                                   */
 /* ------------------------------------------------------------------------- */
+
+/* 单局 / 全局统计：HUD、结算页、目标提示与测试断言都会读取它。
+ * 生命周期：Game_Init() 清零；Game_StartNew() 重置本局统计（kills / shots / 得分等）。 */
 typedef struct GameGlobal {
-    GameState state;
-    float time;           /* seconds since launch */
-    float stateTime;      /* seconds in current state */
-    float playTime;       /* active mission time */
-    int menuIndex;
-    int totalEnemies;
-    int kills;
-    int score;
-    int shotsFired;
-    int shotsHit;
-    float damageTaken;
+    GameState state;        /* 当前状态（见 GameState） */
+    float time;             /* 启动以来的总秒数（暂停时也走） */
+    float stateTime;        /* 进入当前状态后的秒数（菜单淡入 / 动画用） */
+    float playTime;         /* 本局有效游玩时间，暂停不计 */
+    int menuIndex;          /* 当前菜单选中项 */
+    int totalEnemies;       /* 本关敌人总数（HUD 击杀 x / y） */
+    int kills;              /* 已击杀数 */
+    int score;              /* 当前得分（结算时按击杀 / 命中率 / 时间 / 承伤结算） */
+    int shotsFired;         /* 开火次数（每次扣扳机记 1） */
+    int shotsHit;           /* 命中次数（含霰弹任一弹丸命中） */
+    float damageTaken;      /* 本局累计承受伤害（护甲吸收也计入） */
     bool victorySoundPlayed;
-    float clearDelay;
-    bool quitRequested;   /* set by the "quit" menu entries, read by main.c */
-    bool cheatOrTest;     /* clear full-score runs from modified/test sessions */
-    float hitStop;        /* brief simulation freeze on heavy hits (seconds) */
+    float clearDelay;       /* 通关后的过场延迟计时 */
+    bool quitRequested;     /* main.c 每帧检查：菜单选择"退出"时置真 */
+    bool cheatOrTest;       /* 用过开发者指令或测试模式，结算页不记录满分 */
+    float hitStop;          /* 重击顿帧：>0 时本帧游戏模拟冻结（秒） */
 } GameGlobal;
 
 extern GameGlobal g_game;
 
-/* Absolute output folder for F12 / AutoShot screenshots (set up in main.c). */
+/* F12 / 自动截图输出目录的绝对路径（main.c 启动时设置）。 */
 extern char g_screenshotDir[SHOT_DIR_MAX];
 
 /* ------------------------------------------------------------------------- */
-/* Level data                                                                */
+/* 关卡数据                                                                   */
 /* ------------------------------------------------------------------------- */
+
+/* 静态点光源：火把 / 火盆 / 彩窗月光。World_LightAt 会对它们做距离衰减求和，
+ * 用于烘焙到世界网格顶点色（不是实时光照，见 world.c 的顶点色烘焙说明）。 */
 typedef struct StaticLight {
-    Vector3 pos;
-    Color color;
-    float radius;
-    float intensity;
+    Vector3 pos;          /* 世界坐标（米） */
+    Color color;          /* 光色（RGB） */
+    float radius;         /* 影响半径（米） */
+    float intensity;      /* 强度系数（1.0 为基准） */
 } StaticLight;
 
+/* 火把 / 火盆：带精灵贴图的静态光源。brazier=true 时为落地火盆（无壁挂）。 */
 typedef struct Torch {
-    Vector3 pos;      /* sconce bottom anchor (cell coords converted to world) */
+    Vector3 pos;          /* 托架底端锚点（格坐标换算后的世界坐标） */
     float scale;
     bool brazier;
     StaticLight light;
-    float seed;
+    float seed;           /* 用于火焰闪烁 / 精灵随机相位 */
 } Torch;
 
-/* Prop surface materials (bullet impacts, debris and destruction audio). */
+/* 道具表面材质：影响子弹命中火花 / 碎片颜色 / 破坏音效的分类。 */
 enum { PROP_MAT_STONE = 0, PROP_MAT_WOOD, PROP_MAT_METAL };
 
+/* 道具（wood crate / oil barrel / 石柱 / 长椅 / 祭坛 / 木台 …）。
+ * 统一用「中心 XZ + 底部 Y」描述位置，保证所有物件都落在地面或下方物体上。
+ * 可破坏规则：hp > 0 为可破坏（木箱 40 / 油桶 32 / 长椅 70），
+ *            hp == 0 表示本帧已被打碎等待 World_PruneProps 回收，
+ *            hp < 0 为不可破坏的固定布景。 */
 typedef struct Prop {
-    Vector3 pos;      /* center XZ, bottom Y (world meters, always resting on its support) */
-    Vector3 size;     /* full extents */
-    int tex;
-    bool solid;
-    bool round;
-    Color tint;
-    float hp;         /* remaining hit points: >0 breakable, 0 destroyed, <0 indestructible */
-    float maxHp;
-    unsigned char mat;   /* PROP_MAT_* */
-    int loot;            /* loot table id consumed by Level_OnPropDestroyed (0 = none) */
-    float shake;         /* short hit-wobble timer (purely visual) */
+    Vector3 pos;          /* 中心 XZ + 底部 Y（世界米；始终贴在支撑面上） */
+    Vector3 size;         /* 完整长宽高（米） */
+    int tex;              /* WorldTexId（TEX_CRATE / TEX_BARREL / 各种墙地贴图可复用） */
+    bool solid;           /* 是否阻挡移动与子弹（false = 纯装饰，如地毯块？当前摆件都为 true） */
+    bool round;           /* true = 用圆柱网格（油桶），false = 立方体 */
+    Color tint;           /* 乘到贴图上的基色（调色用） */
+    float hp;             /* 剩余耐久：>0 可破坏，0 已销毁，<0 不可破坏 */
+    float maxHp;          /* 最大耐久（HUD / 进度条 / 测试用，0 表示不可破坏） */
+    unsigned char mat;    /* PROP_MAT_*：受击特效与碎屑颜色分类 */
+    int loot;             /* 掉落表编号（LOOT_*，0 无掉落），在 Level_OnPropDestroyed 里查表 */
+    float shake;          /* 受击抖动计时（纯视觉，World_DrawProps 按此偏移 XZ） */
 } Prop;
 
+/* 拾取物实例（地图固定刷新或敌人 / 道具掉落）。拾取判定只在水平面测距。 */
 typedef struct Pickup {
     bool active;
     PickupKind kind;
-    Vector3 pos;      /* x, baseY, z */
-    float phase;
-    float age;
+    Vector3 pos;          /* x, baseY, z（baseY 用于悬浮在台面上的圣印） */
+    float phase;          /* 浮动动画相位 */
+    float age;            /* 存活秒数（出生 0.2s 内不可拾取，避免瞬间吸走） */
 } Pickup;
 
+/* 粒子：火花、血雾、尘土、碎片（重力 + 生命周期 + 尺寸衰减）。 */
 typedef struct Particle {
     Vector3 pos;
     Vector3 vel;
-    float life;
-    float maxLife;
-    float size;
-    float gravity;
+    float life;           /* 剩余寿命 */
+    float maxLife;        /* 初始寿命（用于插值透明度 / 大小） */
+    float size;           /* 粒子边长（米） */
+    float gravity;        /* 重力加速度（>0 下坠，<0 上飘） */
     Color color;
-    bool ember;
+    bool ember;           /* true = 自发光加色混合（火花 / 火星）；false = 普通半透明 */
 } Particle;
 
+/* 曳光：子弹轨迹线段，短暂显示后淡出。 */
 typedef struct Tracer {
     Vector3 a;
     Vector3 b;
@@ -257,6 +326,7 @@ typedef struct Tracer {
     Color color;
 } Tracer;
 
+/* 屏幕消息：FX_Message 写入，HUD/overlay 居中显示，带淡入淡出。 */
 typedef struct Message {
     char text[160];
     Color color;
@@ -264,16 +334,20 @@ typedef struct Message {
     float maxLife;
 } Message;
 
+/* 开发者模式会话状态（dev.c）：只在内存，不落盘，启动新进程即清空。
+ * 注意 unlockedWeapons[] 表示"通过开发者面板解锁"的武器槽位，跨 Game_StartNew()
+ * 保留；普通拾取只改 Player.owned[]，不得写入这里（否则重开会变幽灵武器）。 */
 typedef struct DevMode {
-    bool used;           /* any cheat action taken in this session */
-    bool invulnerable;   /* 生命不减 */
-    bool infiniteAmmo;   /* 无限弹药 */
-    bool oneShot;        /* 一击必杀 */
-    bool allSigils;      /* 万能圣印 */
-    bool unlocked;       /* all three weapons unlocked this session */
+    bool used;             /* 本会话内是否使用过任意开发者指令 */
+    bool invulnerable;     /* 生命不减 */
+    bool infiniteAmmo;     /* 无限弹药 */
+    bool oneShot;          /* 一击必杀 */
+    bool allSigils;        /* 万能圣印（无需集齐即可开铁闸；并屏蔽圣印拾取） */
+    bool unlocked;         /* 本次会话解锁过全部武器（用于 HUD 标记） */
     bool unlockedWeapons[3];
 } DevMode;
 
+/* 开发者面板的选项编号（与 dev.c 的 s_options[] 顺序一致）。 */
 typedef enum DevAction {
     DEV_TOGGLE_INVULNERABLE = 0,
     DEV_TOGGLE_AMMO,
@@ -285,29 +359,31 @@ typedef enum DevAction {
     DEV_CLOSE
 } DevAction;
 
+/* 开发者面板 UI 状态（dev.c）：开关面板、光标选中项、顶部提示、秘钥输入进度等。 */
 typedef struct DevState {
     bool open;
     int selected;
-    float notice;
+    float notice;          /* 顶部提示剩余显示时间 */
     char noticeText[128];
-    int openedFrom;      /* GameState captured when the panel was opened */
-    int keyBuf[3];
-    int keyCount;
-    float keyTime;       /* seconds since the first key of the secret code */
-    int heldDir;         /* let go of one direction before the other repeats */
+    int openedFrom;        /* 打开面板时所在的 GameState（关闭后返回该状态） */
+    int keyBuf[3];         /* 预留：旧版秘钥缓冲，当前用 keyCount 状态机 */
+    int keyCount;          /* 已输对几个秘钥字符（O → K → V） */
+    float keyTime;         /* 首个秘钥键按下后的秒数（超过 1.6s 重新计） */
+    int heldDir;           /* 方向键长按重复控制：-1 上 / +1 下 */
 } DevState;
 
+/* 弹孔 / 命中贴花（Impact 池）。附在墙面或地面上，缓慢淡出。 */
 typedef struct Impact {
     bool active;
     Vector3 pos, normal;
     float age, life;
     Color color;
-    int surface;         /* 0 stone, 1 timber/crate, 2 steel */
+    int surface;           /* 0 石 / 1 木 / 2 金属（决定残留颜色与贴图） */
     float size;
-    float rot;
+    float rot;             /* 随机旋转角 */
 } Impact;
 
-/* Short-lived camera-facing blood/gore bursts layered over the particle sim. */
+/* 面片式血花 / 血雾（在粒子系统之外再叠一层大尺寸 billboard）。 */
 typedef struct GoreSprite {
     bool active;
     Vector3 pos, vel;
@@ -317,138 +393,143 @@ typedef struct GoreSprite {
     Color color;
 } GoreSprite;
 
+/* 单次开火的反馈状态：由 FireWeapon 写入，Player_Update 衰减，
+ * Player_DrawHitmarker / Player_DrawShotFeedback 读取绘制。 */
 typedef struct ShotFeedback {
-    float recoil;
-    float hitSide;
+    float recoil;          /* 后坐力强度 */
+    float hitSide;         /* 命中方向指示（左 / 右） */
     float hitStrength;
-    float kill;
-    float head;
+    float kill;            /* 击杀提示计时 */
+    float head;            /* 爆头爆星计时 */
     bool hit;
     bool killed;
     bool headshot;
-    float muzzleLight;
+    float muzzleLight;     /* 枪口照亮世界的强度（传给 post.fs 的 muzzle） */
     float muzzleSize;
     float shakeAmount;
-    float aimSpread;
-    int combo;
+    float aimSpread;       /* 当前准星扩散（用于准星绘制） */
+    int combo;             /* 连击数 */
     float comboTime;
-    float damagePop;
+    float damagePop;       /* 伤害数字弹出 */
     bool left;
 } ShotFeedback;
 
+/* 玩家全部运行时状态（player.c）。位置以"脚底中心"为准，相机位置 = 脚 + eyeOffset。 */
 typedef struct Player {
-    Vector3 pos;          /* feet */
-    float yaw;
-    float pitch;
-    float vx, vy, vz;
+    Vector3 pos;          /* 脚底中心（世界米） */
+    float yaw;            /* 偏航（0 = 朝北 -Z，正值向右/东） */
+    float pitch;          /* 俯仰（向上为正，弧度） */
+    float vx, vy, vz;     /* 速度（米/秒），vy 为竖直速度 */
     bool onGround;
     bool crouch;
-    float eyeOffset;
-    float bobPhase;
+    float eyeOffset;      /* 当前视点高度（站立 1.65 / 下蹲 1.12，平滑过渡） */
+    float bobPhase;       /* 走路镜头摆动相位 */
     float bobAmount;
-    float stepTimer;
-    float landKick;
+    float stepTimer;      /* 距离下一步的时间（脚步节拍器） */
+    float landKick;       /* 落地时的镜头下沉量 */
 
-    float health;
-    float armor;
+    float health;         /* 0..100 */
+    float armor;          /* 0..100，吸收 50% 伤害 */
     bool dead;
 
-    int weapon;           /* current weapon 0..2 */
-    bool owned[3];
-    int mag[3];
-    int reserve[3];
-    float fireCooldown;
-    float reloadTimer;
+    int weapon;           /* 当前武器槽位 0 手枪 / 1 霰弹枪 / 2 冲锋枪 */
+    bool owned[3];        /* 本局是否拥有该武器（新开局重置） */
+    int mag[3];           /* 弹匣内子弹 */
+    int reserve[3];       /* 备弹 */
+    float fireCooldown;   /* 距下次可开火的冷却 */
+    float reloadTimer;    /* 装填剩余时间（冲锋枪 / 手枪整匣装；霰弹枪逐发装） */
     bool reloading;
-    float switchTimer;    /* unused legacy field kept for layout stability */
-    float kickPitch, kickYaw;
-    float kickVelPitch, kickVelYaw;
-    float muzzleTimer;
+    float switchTimer;    /* 旧版切枪计时遗留字段，当前逻辑改用 equipPhase */
+    float kickPitch, kickYaw;       /* 后坐力造成的镜头上偏（弹簧回正） */
+    float kickVelPitch, kickVelYaw; /* 后坐力弹簧速度 */
+    float muzzleTimer;    /* 枪口火光计时 */
     float muzzleSide;
-    float viewKick;
-    float hitMarker;
-    float headMarker;
+    float viewKick;       /* 武器贴图向后/上顶的位移量 */
+    float hitMarker;      /* 命中标记显示计时 */
+    float headMarker;     /* 爆头标记计时 */
     bool hitMarkerKill;
     bool hitMarkerHead;
-    float hurtFlash;
-    float shake;
-    float lastDamageTime;
+    float hurtFlash;      /* 受伤红屏闪计 */
+    float shake;          /* 镜头抖动强度 */
+    float lastDamageTime; /* 上次受伤时刻（HUD 低血预警 / 回血用） */
 
-    int sigils;
-    int interactKind;     /* 0 none, 1 door, 2 gate locked, 3 gate ready, 4 secret */
-    int interactCx, interactCy;
-    char interactPrompt[128];
-    float adrPitch;       /* unused helper for gun sway */
-    int switchTarget;
-    float equipPhase;
-    bool holstering;
-    bool triggerLatched;
+    int sigils;           /* 已收集的黑曜圣印数（0..3） */
+    int interactKind;     /* 准星指向的可交互物：0 无，1 木门，2 铁闸未解锁，3 铁闸可开，4 密墙 */
+    int interactCx, interactCy;     /* 交互目标格坐标 */
+    char interactPrompt[128];       /* 准星下方提示文本 */
+    float adrPitch;       /* 遗留字段（枪械摇摆），当前未使用 */
+    int switchTarget;     /* 切枪目标槽位 */
+    float equipPhase;     /* 切枪进度：0 = 完全收起，1 = 完全举起 */
+    bool holstering;      /* true = 正在放下当前枪（随后换成 switchTarget） */
+    bool triggerLatched;  /* 扳机锁存：按住开火时切枪/关菜单不误触 */
     float muzzlePitch;
-    float shellTimer;
-    float pumpTimer;
-    float sprintBlend;
-    float landImpact;
-    float weaponHistory[3];
-    float hitAge;
-    float healthEcho;
+    float shellTimer;     /* 霰弹枪逐发装填节拍 */
+    float pumpTimer;      /* 霰弹枪上膛计时（SFX_SHELL） */
+    float sprintBlend;    /* 冲刺姿态混合（0..1，武器下沉 + 视野变化） */
+    float landImpact;     /* 落地冲击强度（残余镜头抖动） */
+    float weaponHistory[3];         /* 各武器槽切换历史（HUD 切换动画用） */
+    float hitAge;         /* 距离上次命中的秒数 */
+    float healthEcho;     /* HUD 血条"残影"（延迟下降，突出刚损失的生命） */
     float armorEcho;
-    float aimSwayX, aimSwayY;
-    float inertiaX, inertiaY;
-    float bobBlendX, bobBlendY;
-    float headshotLock;   /* the final-hit badge keeps head/kill distinct */
-    float fovKick;        /* temporary FOV punch when firing */
-    int smgCycle;         /* alternates the two chaingun firing frames */
-    float flashFade;      /* residual 2D muzzle-light on the weapon sprite */
+    float aimSwayX, aimSwayY;       /* 准星 / 武器呼吸摇摆偏移 */
+    float inertiaX, inertiaY;       /* 鼠标惯性（镜头平滑） */
+    float bobBlendX, bobBlendY;     /* 走路摆动混合 */
+    float headshotLock;   /* 命中徽章锁定：爆头与击杀同时出现时优先显示爆头 */
+    float fovKick;        /* 开火瞬间的 FOV 冲击（post / 相机用） */
+    int smgCycle;         /* 冲锋枪两帧开火贴图交替索引 */
+    float flashFade;      /* 武器贴图上的残余枪口亮光淡出 */
     ShotFeedback shot;
 } Player;
 
+/* 武器静态定义表（player.c 顶部的 g_weaponDefs[3]）。 */
 typedef struct WeaponDef {
-    const char *nameCN;
-    const char *nameEN;
-    int magSize;
-    int maxReserve;
-    int pellets;
-    float damage;
-    float spreadDeg;
-    float fireDelay;
-    float reloadTime;
-    bool autoFire;
-    float range;
-    float recoilPitch;
-    float recoilYaw;
-    SfxId sound;
-    int viewTex;          /* index into g_texView */
-    float headMult;
+    const char *nameCN;   /* 中文名（HUD 显示） */
+    const char *nameEN;   /* 英文名（标题 / 说明） */
+    int magSize;          /* 弹匣容量 */
+    int maxReserve;       /* 备弹上限 */
+    int pellets;          /* 每次开火弹丸数（手枪 1 / 霰弹 8 / 冲锋枪 1） */
+    float damage;         /* 单发（单弹丸）基础伤害 */
+    float spreadDeg;      /* 基础散布（度） */
+    float fireDelay;      /* 射击间隔（秒） */
+    float reloadTime;     /* 装填 / 逐发装填间隔（秒） */
+    bool autoFire;        /* 是否全自动（仅冲锋枪） */
+    float range;          /* 最大射程（米） */
+    float recoilPitch;    /* 每发后坐上偏（度） */
+    float recoilYaw;      /* 每发水平后坐（度，随机正负） */
+    SfxId sound;          /* 开火音效 */
+    int viewTex;          /* g_texView 索引（= 槽位号） */
+    float headMult;       /* 爆头伤害倍率 */
 } WeaponDef;
 
+/* 敌人运行时状态（enemy.c）。位置同样以脚底中心为准。 */
 typedef struct Enemy {
     bool active;
     EnemyType type;
     EnemyState state;
-    Vector3 pos;             /* feet on the floor */
-    float facingYaw;         /* sprite facing, 0 = north, + = clockwise/east */
+    Vector3 pos;             /* 脚底中心 */
+    float facingYaw;         /* 朝向：0 = 北（-Z），顺时针/东为正（度） */
     float hp, maxHp;
     float speed, radius, height, scale;
     float attackRange, damage;
-    float fireCooldown;      /* pause between bursts */
-    float aimTimer;          /* delay before the next shot in the burst */
-    int burstLeft;
+    float fireCooldown;      /* 两轮点射之间的冷却 */
+    float aimTimer;          /* 点射内下一发的瞄准间隔 */
+    int burstLeft;           /* 本轮点射还剩几发 */
     float shotInterval;
     float spreadDeg;
     int burstCount;
-    float stateTimer;
+    float stateTimer;        /* 当前状态已持续时间 */
     float animTime;
-    float painTimer;
-    float hurtFlash;
-    float muzzleTimer;       /* > 0 while the enemy is firing (drives flash) */
-    float homeYaw;           /* original spawn facing, used for idle sway */
+    float painTimer;         /* 受击硬直剩余时间 */
+    float hurtFlash;         /* 受击闪白计时 */
+    float muzzleTimer;       /* >0 时显示枪口火光 */
+    float homeYaw;           /* 出生朝向（待机时左右小幅张望） */
     float idleYawOffset;
-    float alertSoundTimer;
+    float alertSoundTimer;   /* 延迟播放警觉音（防止同时刷屏） */
     bool didAlertSound;
-    bool countedKill;
+    bool countedKill;        /* 是否已计入 kills（防止重复计分） */
     float distanceToPlayer;
-    bool hasLOS;
-    /* derived sprite frame */
+    bool hasLOS;             /* 本帧到玩家是否有视线 */
+    /* 由 Enemy_GetFrame 推导出的精灵帧 */
     int frameRow, frameCol;
     float frameTimer;
     int walkFrame;
@@ -457,237 +538,289 @@ typedef struct Enemy {
 extern const WeaponDef g_weaponDefs[3];
 
 /* ------------------------------------------------------------------------- */
-/* Shared globals (defined in their owning modules)                          */
+/* 跨模块共享的全局变量（定义在各自所属的 .c 中）                              */
 /* ------------------------------------------------------------------------- */
-extern char g_map[MAP_H][MAP_W + 1];
-extern bool g_doorOpen[MAP_W][MAP_H];
-extern char g_doorFloor[MAP_W][MAP_H];
 
-extern Player g_player;
-extern Enemy g_enemies[MAX_ENEMIES];
-extern int g_enemyCount;
-extern Torch g_torches[MAX_TORCHES];
-extern int g_torchCount;
-extern StaticLight g_extraLights[MAX_EXTRA_LIGHTS];
-extern int g_extraLightCount;
-extern Prop g_props[MAX_PROPS];
-extern int g_propCount;
-extern Pickup g_pickups[MAX_PICKUPS];
-extern Particle g_particles[MAX_PARTICLES];
-extern Tracer g_tracers[MAX_TRACERS];
-extern Message g_messages[MAX_MESSAGES];
+extern char g_map[MAP_H][MAP_W + 1];        /* world.c：地图字符网格（行 = y，列 = x），开门会改写为地板字符 */
+extern bool g_doorOpen[MAP_W][MAP_H];       /* world.c：门 / 铁闸是否已打开（索引 [x][y]，注意与 g_map 顺序相反） */
+extern char g_doorFloor[MAP_W][MAP_H];      /* world.c：门打开后继承的地板字符（World_LoadMap 时按邻居决定） */
+
+extern Player g_player;                     /* player.c */
+extern Enemy g_enemies[MAX_ENEMIES];        /* enemy.c */
+extern int g_enemyCount;                    /* enemy.c：g_enemies 中已激活数量（可能含阵亡） */
+extern Torch g_torches[MAX_TORCHES];        /* level.c：火把 / 火盆表 */
+extern int g_torchCount;                    /* level.c */
+extern StaticLight g_extraLights[MAX_EXTRA_LIGHTS]; /* level.c：额外点光源（彩窗等） */
+extern int g_extraLightCount;               /* level.c */
+extern Prop g_props[MAX_PROPS];             /* level.c / world.c 共用：道具数组 */
+extern int g_propCount;                     /* 当前道具数量（World_PruneProps 会压缩） */
+extern Pickup g_pickups[MAX_PICKUPS];       /* fx.c */
+extern Particle g_particles[MAX_PARTICLES]; /* fx.c */
+extern Tracer g_tracers[MAX_TRACERS];       /* fx.c */
+extern Message g_messages[MAX_MESSAGES];    /* fx.c */
 
 /* ------------------------------------------------------------------------- */
-/* assets.c                                                                  */
+/* assets.c —— 贴图 / 字体 / 音效 / 着色器 / 共享网格的加载与播放接口          */
 /* ------------------------------------------------------------------------- */
-extern Texture2D g_texWorld[TEX_COUNT];
-extern Texture2D g_texEnemyGuard;
-extern Texture2D g_texEnemyElite;
-extern Texture2D g_texSky;
-extern Texture2D g_texView[3];       /* idle first-person frames */
-extern Texture2D g_texViewFire[3];   /* firing frames (pistol / shotgun / chaingun A) */
-extern Texture2D g_texViewB[3];      /* chaingun firing frame B (slot 2 only) */
+
+extern Texture2D g_texWorld[TEX_COUNT];      /* 21 张世界贴图（按 WorldTexId 索引） */
+extern Texture2D g_texEnemyGuard;            /* 守卫精灵图集（多行多列，Enemy_GetFrame 选格） */
+extern Texture2D g_texEnemyElite;            /* 精锐 / 审判官精灵图集 */
+extern Texture2D g_texSky;                   /* 天空全景（旧版户外场景遗留，当前室内居多） */
+extern Texture2D g_texView[3];               /* 第一人称武器待机帧 */
+extern Texture2D g_texViewFire[3];           /* 第一人称武器开火帧（冲锋枪为 A 帧） */
+extern Texture2D g_texViewB[3];              /* 额外开火帧：仅槽位 2（冲锋枪 B 帧）有效 */
 extern Texture2D g_texPickup[PICKUP_KIND_COUNT];
-extern Texture2D g_texBanner;
-extern Texture2D g_texFlame;
-extern Texture2D g_texTorch;
-extern Texture2D g_texPortal;
-extern Texture2D g_texMuzzle;
-extern Texture2D g_texMuzzleStar;
-extern Texture2D g_texBulletHole;
-extern Texture2D g_texBloodSplat;
-extern Texture2D g_texSmoke;
-extern Texture2D g_texCrosshair;
+extern Texture2D g_texBanner;                /* 大厅旗帜（可被子弹穿透的装饰） */
+extern Texture2D g_texFlame;                 /* 火焰 billboard */
+extern Texture2D g_texTorch;                 /* 壁挂火把托架 */
+extern Texture2D g_texPortal;                /* 黑曜圣所传送门 */
+extern Texture2D g_texMuzzle;                /* 枪口火光贴图（加色） */
+extern Texture2D g_texMuzzleStar;            /* 六角星形闪光 */
+extern Texture2D g_texBulletHole;            /* 弹孔贴花 */
+extern Texture2D g_texBloodSplat;            /* 血花贴图 */
+extern Texture2D g_texSmoke;                 /* 烟雾 */
+extern Texture2D g_texCrosshair;             /* 准星贴图（实际准星多为代码绘制，贴图备用） */
 extern Texture2D g_texIcon[ICON_COUNT];
-extern Texture2D g_texWeaponUI[3];
-/* Pixel UI kit: Dark Dwellers GUI (CC0, tiopalada) */
-extern Texture2D g_texUiPanelA, g_texUiPanelC, g_texUiPanelE;
-extern Texture2D g_texUiBtnA, g_texUiBtnC, g_texUiBtnD, g_texUiBtnE;
-extern Texture2D g_texUiHeaderC, g_texUiHeaderE, g_texUiBar;
-extern Font g_fontHud;
+extern Texture2D g_texWeaponUI[3];           /* HUD 武器图标 */
+/* 像素 UI 套件：Dark Dwellers GUI（CC0, tiopalada） */
+extern Texture2D g_texUiPanelA, g_texUiPanelC, g_texUiPanelE;     /* 9-slice 面板 */
+extern Texture2D g_texUiBtnA, g_texUiBtnC, g_texUiBtnD, g_texUiBtnE; /* 按钮四态 */
+extern Texture2D g_texUiHeaderC, g_texUiHeaderE;                 /* 标题横幅 */
+extern Texture2D g_texUiBar;                                     /* 进度条底图 */
+extern Font g_fontHud;                       /* 全部字号共用同一 Fusion Pixel 12px 字体图集 */
 extern Font g_fontBig;
 extern Font g_fontTitle;
 extern Font g_fontHeading;
 extern Sound g_sfx[SFX_COUNT];
-extern Music g_musicAmbient;
-extern Music g_musicOrgan;
-extern Shader g_worldShader;
-extern Shader g_spriteShader;
-extern Shader g_propShader;
-extern Shader g_postShader;
-extern RenderTexture2D g_target;
-extern Camera3D g_renderCam;
-extern Mesh g_quadMesh;
-extern Material g_quadMat;
-extern int g_locFogColor;
-extern int g_locFogStart;
-extern int g_locFogEnd;
-extern int g_locFogDensity;
-extern int g_locTint;
-extern int g_locUvRect;
-extern int g_locAlphaCut;
-extern int g_propLocFogColor, g_propLocFogStart, g_propLocFogEnd, g_propLocFogDensity, g_propLocTint, g_propLocSize, g_propLocLocal;
-extern int g_sprLocFogColor, g_sprLocFogStart, g_sprLocFogEnd, g_sprLocFogDensity;
-extern int g_sprLocTint, g_sprLocUvRect, g_sprLocAlphaCut;
-extern int g_postTime, g_postDamage, g_postLowHealth, g_postMuzzle;
-extern float g_spriteViewYaw;   /* camera yaw used to pick sprite facing columns */
-extern DevMode g_dev;
-extern DevState g_devUI;
-extern Impact g_impacts[MAX_FX_MARKS];
-extern GoreSprite g_gore[MAX_GORE_SPRITES];
+extern Music g_musicAmbient;                 /* 环境氛围循环（当前未在主循环播放） */
+extern Music g_musicOrgan;                   /* 管风琴 BGM（当前未在主循环播放） */
+extern Shader g_worldShader;                 /* 世界静态网格：顶点色烘焙光照 + 雾 + tint */
+extern Shader g_spriteShader;                /* billboard 精灵：雾 + uvRect + alphaCut */
+extern Shader g_propShader;                  /* 道具：局部坐标三向平铺 + 世界坐标烘焙光照 + 雾 */
+extern Shader g_postShader;                  /* 后处理：低分辨率放大 + 暗角 / 受伤 / 低血 / 枪口闪 */
+extern RenderTexture2D g_target;             /* 640×400 低分辨率渲染目标 */
+extern Camera3D g_renderCam;                 /* 当前帧的渲染相机（render.c 设置，各 Draw 函数共享） */
+extern Mesh g_quadMesh;                      /* 单位 billboard 四边形（底边中心为原点） */
+extern Material g_quadMat;                   /* billboard 材质（绑定 g_spriteShader） */
+/* 着色器 uniform 句柄（GetShaderLocation 缓存，避免每帧按名字查询） */
+extern int g_locFogColor, g_locFogStart, g_locFogEnd, g_locFogDensity, g_locTint; /* world.fs */
+extern int g_locUvRect, g_locAlphaCut;       /* 声明保留；sprite 版本见下 */
+extern int g_propLocFogColor, g_propLocFogStart, g_propLocFogEnd, g_propLocFogDensity, g_propLocTint, g_propLocSize, g_propLocLocal; /* prop.fs */
+extern int g_sprLocFogColor, g_sprLocFogStart, g_sprLocFogEnd, g_sprLocFogDensity; /* sprite.fs */
+extern int g_sprLocTint, g_sprLocUvRect, g_sprLocAlphaCut;                         /* sprite.fs */
+extern int g_postTime, g_postDamage, g_postLowHealth, g_postMuzzle;                /* post.fs */
+extern float g_spriteViewYaw;                /* 当前相机 yaw，Enemy_GetFrame 用它选择敌人朝向列 */
+extern DevMode g_dev;                        /* dev.c：开发者会话开关 */
+extern DevState g_devUI;                     /* dev.c：开发者面板 UI 状态 */
+extern Impact g_impacts[MAX_FX_MARKS];       /* fx.c：弹孔贴花池 */
+extern GoreSprite g_gore[MAX_GORE_SPRITES];  /* fx.c：血花池 */
 
+/* 加载 / 卸载全部资源（Assets_Load 末尾会调用 Assets_InitMeshes 与 Render 前置资源） */
 void Assets_Load(void);
 void Assets_Unload(void);
+/* 建立单位 billboard 网格与共享材质（Assets_Load 内部调用） */
 void Assets_InitMeshes(void);
 void Assets_SetCursorVisible(bool visible);
+/* 播放音效：PlaySfx 固定音高；PlaySfxPitch 带随机音高（脚步 / 破碎 / 受击等） */
 void Assets_PlaySfx(SfxId id, float volume);
 void Assets_PlaySfxPitch(SfxId id, float volume, float pitch);
 
 /* ------------------------------------------------------------------------- */
-/* world.c                                                                   */
+/* world.c —— 地图网格、碰撞、寻路阻挡、视线 / 射线、顶点烘焙光照、世界网格      */
 /* ------------------------------------------------------------------------- */
+
+/* 读取字符地图并初始化门状态 / 门后地板字符。返回 false 表示文件打不开。 */
 bool World_LoadMap(const char *path);
 bool World_InBounds(int cx, int cy);
+/* 取格字符：越界返回 '#'（当成实墙）。注意 g_map 索引是 [y][x]。 */
 char World_Cell(int cx, int cy);
-bool World_IsFloorChar(char c);
-bool World_IsWallChar(char c);
-bool World_IsOutdoorCell(int cx, int cy);
-bool World_CellBlocks(int cx, int cy);
-bool World_NavBlocked(int cx, int cy);
+bool World_IsFloorChar(char c);        /* 是否为可行走地板字符（., _ w ; : r = ） */
+bool World_IsWallChar(char c);         /* 是否为墙 / 门 / 铁闸 / 窗 / 密墙字符 */
+bool World_IsOutdoorCell(int cx, int cy); /* 仅 '.' 算露天（不生成天花板） */
+bool World_CellBlocks(int cx, int cy); /* 该格当前是否阻挡移动 / 子弹（已开的门不算） */
+bool World_NavBlocked(int cx, int cy); /* 敌人寻路用：墙 / 门 / 铁闸 / 实心道具均不可走 */
+/* 圆形碰撞体在 (x,z) 处是否撞到墙或实心道具（滑步移动用） */
 bool World_BlockedAt(float x, float z, float radius);
+/* 尝试带碰撞滑动地把 actor 从 pos 移动 (dx,dz)；返回是否发生碰撞 */
 bool World_MoveActor(Vector3 *pos, float dx, float dz, float radius);
+/* 地板字符 → 地板贴图编号；天花板字符映射：木地板房间用木顶，其余石顶 */
 int World_FloorTexChar(char c);
 int World_CeilTexForFloor(char c);
+/* 烘焙光照查询：返回该世界坐标处的环境光颜色（室内基础光 + 火把 / 火盆 / 额外光源） */
 Color World_LightAt(Vector3 p, bool outdoor);
+/* 重建敌人 BFS 距离场（寻路用，门 / 道具变化后由 World_OpenArea / World_PruneProps 调用） */
 void World_RebuildNav(void);
+/* 按当前 g_map / g_doorOpen 重新合并生成世界静态网格（开门后调用） */
 void World_RebuildVisuals(void);
+/* 打开某个门 / 铁闸 / 密墙（由 Player_Interact 调用）：改 g_map 为地板并重建网格与寻路 */
 void World_OpenArea(int cx, int cy);
+/* 3D 射线检测（兼容旧签名，等价于 World_RaycastEx 且不关心道具索引）：
+ * 返回命中距离；outHit / outWall / outNormal 可选。 */
 float World_Raycast(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal);
+/* 扩展版 3D 射线：同时返回命中的可破坏 / 可阻挡道具下标（无则 -1）；
+ * 若道具被地板 / 天花板遮挡则 outProp 仍为 -1。 */
 float World_RaycastEx(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal, int *outProp);
+/* 对道具造成伤害：扣血、触发抖动；归零时标记销毁、生成碎片 / 尘 / 破碎音效并调用
+ * Level_OnPropDestroyed 掉落补给（见 world.c 顶部说明）。 */
 void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir);
+/* 每帧（STATE_PLAYING 内）压缩移除 hp==0 的道具、衰减抖动计时，必要时重建寻路 */
 void World_PruneProps(float dt);
+/* 只对墙 / 门 / 铁闸做射线检测（敌人视线、AI 射击用），返回命中距离 */
 float World_RaycastWalls(Vector3 origin, Vector3 dir, float maxDist, bool *outHit);
+/* 两点之间是否没有墙体遮挡（敌人 hasLOS 判定用，不含道具） */
 bool World_HasLOS(Vector3 a, Vector3 b);
+/* 绘制世界静态批次（墙 / 地 / 顶 / 门窗），由 render.c 调用 */
 void World_DrawBatches(void);
+/* 绘制全部道具（使用 prop.fs，局部坐标平铺 + 光照 tint + 受击抖动） */
 void World_DrawProps(void);
 bool World_PointIndoor(float x, float z);
+/* 世界坐标 → 中文区域名（HUD 左上角显示）：黑曜圣所 / 圣所石阶 / 军械库 / 沉钟礼拜堂 / 黑曜前庭 / 前庭走廊 / 古堡大厅 */
 const char *World_ZoneName(Vector3 pos);
 
 /* ------------------------------------------------------------------------- */
-/* fx.c (particles, tracers, messages and pickups)                           */
+/* fx.c —— 粒子 / 曳光 / 弹孔 / 血花 / 屏幕消息 / 拾取物                        */
 /* ------------------------------------------------------------------------- */
-void FX_Reset(void);
-void FX_Update(float dt);
-void FX_SpawnBlood(Vector3 pos, Vector3 dir, int count);
-void FX_SpawnSparks(Vector3 pos, Vector3 dir, int count, Color base, bool cool);
-void FX_SpawnDust(Vector3 pos, int count, Color color);
-void FX_AddTracer(Vector3 a, Vector3 b, Color color, float life);
-void FX_DrawTracers(void);
-void FX_DrawParticles(Camera3D cam);
-void FX_Message(const char *text, Color color, float duration);
-void FX_DrawMessages(void);
-void FX_SpawnMuzzleSmoke(Vector3 pos, Vector3 dir, Color color);
-void FX_DrawImpacts(void);
+
+void FX_Reset(void);                                   /* 清空粒子、曳光、消息、血花（新开局） */
+void FX_Update(float dt);                              /* 每帧推进所有特效寿命 */
+void FX_SpawnBlood(Vector3 pos, Vector3 dir, int count); /* 敌人中弹血雾粒子 */
+void FX_SpawnSparks(Vector3 pos, Vector3 dir, int count, Color base, bool cool); /* 火花（金属 / 破坏） */
+void FX_SpawnDust(Vector3 pos, int count, Color color); /* 尘土 / 木屑烟尘 */
+void FX_AddTracer(Vector3 a, Vector3 b, Color color, float life); /* 添加曳光 */
+void FX_DrawTracers(void);                             /* 世界空间绘制曳光线 */
+void FX_DrawParticles(Camera3D cam);                   /* 面向相机的粒子 billboard */
+void FX_Message(const char *text, Color color, float duration); /* 中央顶部消息 */
+void FX_DrawMessages(void);                            /* 2D 层绘制消息（HUD 阶段） */
+void FX_SpawnMuzzleSmoke(Vector3 pos, Vector3 dir, Color color); /* 枪口烟雾粒子 */
+void FX_DrawImpacts(void);                             /* 绘制弹孔贴花 */
+/* 生成弹孔（带贴图旋转）；wood / metal 决定残留色与声音分类 */
 void FX_SpawnImpact(Vector3 pos, Vector3 normal, bool wood, bool metal);
-void FX_SpawnImpactSmoke(Vector3 pos, Vector3 normal, bool wood);
+void FX_SpawnImpactSmoke(Vector3 pos, Vector3 normal, bool wood); /* 命中时短促烟尘 */
+/* 敌人被击中 / 爆头 / 击杀时的血花与血雾（头爆 / 击杀更大量） */
 void FX_SpawnGore(Vector3 pos, Vector3 dir, int count, bool head, bool killed);
 void FX_SpawnGoreSplat(Vector3 pos, Vector3 dir, float size, bool head, bool killed);
+/* 道具破碎碎片：material 取 PROP_MAT_*；heavy 时碎片更大更多（并伴随金属火花） */
 void FX_SpawnDebris(Vector3 pos, Vector3 dir, int material, int count, bool heavy);
+/* 仅推进弹孔 / 血花贴花寿命（比 FX_Update 慢一拍，供暂停时也淡出？实际由 FX_Update 调用） */
 void FX_UpdateMarks(float dt);
-void Impacts_Reset(void);
+void Impacts_Reset(void);                              /* 清空弹孔 / 贴花（新开局） */
 
-void Pickups_Reset(void);
+void Pickups_Reset(void);                              /* 清空拾取物（重载关卡时） */
+/* 按格坐标生成拾取物（Level 固定布置用）：pos = (cellX*CELL, baseY, cellZ*CELL) */
 bool Pickup_Spawn(PickupKind kind, float cellX, float cellZ, float baseY);
+/* 按世界坐标生成拾取物（掉落用）：会自动把卡进墙里的落点推到 0.6m 外的空地 */
 void Pickup_SpawnWorld(PickupKind kind, Vector3 pos);
+/* 按敌人类型掉落（守卫 / 精锐 / 审判官各自概率与列表） */
 void Pickup_DropLoot(Vector3 pos, EnemyType type);
+/* 每帧检测玩家与拾取物的水平距离（1.15m / 圣印 1.45m），可拾取则调用 Player_Pickup */
 void Pickup_UpdateAll(float dt);
 void Pickup_DrawAll(Camera3D cam, Vector3 camPos, float time);
 
 /* ------------------------------------------------------------------------- */
-/* enemy.c                                                                   */
+/* enemy.c —— 敌人属性、AI、动画帧、视线与寻路                                  */
 /* ------------------------------------------------------------------------- */
-void Enemy_ResetAll(void);
+
+void Enemy_ResetAll(void);                              /* 清空敌人表（重载关卡时） */
+/* 生成敌人：type 类型、格子坐标 (cellX,cellZ)、初始朝向 yawDeg（度） */
 bool Enemy_Spawn(EnemyType type, float cellX, float cellZ, float yawDeg);
+/* 每帧驱动所有敌人：状态机、移动、开火、动画帧、死亡结算 */
 void Enemy_UpdateAll(float dt);
+/* 对敌人造成伤害（玩家子弹调用）：head 是否爆头（乘 g_weaponDefs 的倍率 + 判定），
+ * 会处理受击硬直 / 闪白 / 血花 / 死亡与击杀计分（g_game.kills / score）。 */
 void Enemy_TakeDamage(Enemy *e, float dmg, bool head, Vector3 dir);
+/* 射线检测敌人（敌人用竖直胶囊 / 包围盒 + 头部区域；返回值指向命中的敌人，
+ * outDist / outHead / outPoint 可选）。 */
 Enemy *Enemy_Raycast(Vector3 origin, Vector3 dir, float maxDist, float *outDist, bool *outHead, Vector3 *outPoint);
+/* 枪声 / 爆炸等噪声：radius 内的 IDLE 敌人会被惊动并开始追击（玩家开火调用） */
 void Enemy_AlertNoise(Vector3 pos, float radius);
+/* 用目标位置重建 BFS 距离场（供敌人朝玩家寻路）；dist 为 [y][x] 数组 */
 void Enemy_RebuildField(Vector3 target, int dist[MAP_H][MAP_W]);
+/* 由敌人朝向 / 状态 / 行走帧推导精灵图集的行列（Enemy_GetFrame / 绘制调用） */
 void Enemy_GetFrame(const Enemy *e, int *row, int *col);
-Enemy *Enemy_GetBoss(void);
+Enemy *Enemy_GetBoss(void);                             /* 找到场上的审判官（测试 / HUD 用） */
 Texture2D Enemy_GetTexture(EnemyType type);
 
 /* ------------------------------------------------------------------------- */
-/* level.c                                                                   */
+/* level.c —— 关卡布置（火把 / 道具 / 拾取物 / 敌人）与掉落表                   */
 /* ------------------------------------------------------------------------- */
-void Level_ResetDynamic(void);
+
+void Level_ResetDynamic(void);                          /* 清空动态对象（拾取物 / 特效 / 敌人） */
+/* 重载地图并布置整关：开门状态清零、重建网格与寻路、摆火把 / 道具 / 拾取物 / 敌人，
+ * 并调用 Player_ResetForLevel()。Game_StartNew() 会调用它。 */
 void Level_ReloadLayoutAndSpawn(void);
+/* 道具被打碎时按 p->loot 查掉落表，在 at 处生成补给（木箱 / 油桶 / 长椅各有表） */
 void Level_OnPropDestroyed(const Prop *p, Vector3 at);
-Vector3 Level_CellPos(float cx, float cz);
+Vector3 Level_CellPos(float cx, float cz);              /* 格坐标 → 世界坐标 (cx*CELL, 0, cz*CELL) */
 float Level_CellX(float cx);
 float Level_CellZ(float cz);
-const char *Level_PickupTexPath(PickupKind kind);
+const char *Level_PickupTexPath(PickupKind kind);       /* 拾取物贴图路径（assets.c 加载用） */
 
 /* ------------------------------------------------------------------------- */
-/* player.c                                                                  */
+/* player.c —— 玩家移动 / 武器 / 拾取 / 交互 / 第一人称绘制                      */
 /* ------------------------------------------------------------------------- */
-void Player_ResetForLevel(void);
-void Player_Update(float dt);
-Camera3D Player_GetCamera(void);
-void Player_Damage(float dmg, Vector3 from);
+
+void Player_ResetForLevel(void);                        /* 新开局 / 重开：重置玩家并恢复开发者解锁的武器 */
+void Player_Update(float dt);                           /* 每帧更新（输入、移动、武器、交互、镜头） */
+Camera3D Player_GetCamera(void);                        /* 当前玩家视角相机（render.c 使用） */
+void Player_Damage(float dmg, Vector3 from);            /* 受伤（护甲吸收 50%；invulnerable 时忽略） */
 void Player_AddShake(float amount);
-bool Player_CanPickup(PickupKind kind);
-bool Player_Pickup(PickupKind kind);
-void Player_DrawViewModel(void);
-void Player_DrawHitmarker(void);
-const char *Player_CurrentInteractPrompt(void);
-void Player_Interact(void);
-void Player_ProbeInteraction(void);
+bool Player_CanPickup(PickupKind kind);                 /* 是否可拾取（满血 / 满甲 / 已拥有 / 弹药上限等） */
+bool Player_Pickup(PickupKind kind);                    /* 执行拾取：加数值 / 给武器 / 圣印，写提示与音效 */
+void Player_DrawViewModel(void);                        /* 绘制第一人称武器（在低分辨率目标内） */
+void Player_DrawHitmarker(void);                        /* 绘制准星 / 命中 / 爆头标记（HUD 空间） */
+const char *Player_CurrentInteractPrompt(void);         /* 准星下方交互提示（NULL 表示不显示） */
+void Player_Interact(void);                             /* 按 E：开门 / 开铁闸 / 推密墙（Player_Update 内调用） */
+void Player_ProbeInteraction(void);                     /* 每帧探测准星指向的可交互格并生成提示 */
 int Player_CurrentWeapon(void);
-void Player_RequestWeapon(int slot);
-void Player_DrawShotFeedback(void);
+void Player_RequestWeapon(int slot);                    /* 请求切枪：处理收枪 / 举枪 / 取消 / 最后请求优先 */
+void Player_DrawShotFeedback(void);                     /* 命中火花等 2D 反馈（HUD 空间） */
 
-/* dev.c: an opt-in session, no command-line flags, persistent files or network. */
+/* dev.c：可选开启的本地开发者会话，无命令行参数、不写磁盘、不联网。
+ * 在标题 / 暂停 / 游玩界面 1.6s 内依次按 O → K → V 打开面板。 */
 void Dev_ResetSession(void);
-void Dev_UpdateInput(int state, float dt);
-void Dev_Select(int index);
-const char *Dev_Options(int index);
-bool Dev_IsToggleOn(int index);
+void Dev_UpdateInput(int state, float dt);              /* 每帧处理秘钥序列与面板导航 */
+void Dev_Select(int index);                             /* 执行面板第 index 项（开关 / 解锁 / 补满） */
+const char *Dev_Options(int index);                     /* 第 index 项的中文名 */
+bool Dev_IsToggleOn(int index);                         /* 该项开关当前是否开启 */
 bool Dev_IsActionEnabled(int index);
-const char *Dev_ToggleLabel(int index);
-const char *Dev_PanelHint(void);
+const char *Dev_ToggleLabel(int index);                 /* 开关状态文本：已开启 / 已关闭 / 已解锁 / 未解锁 */
+const char *Dev_PanelHint(void);                        /* 面板底部操作提示 */
 
-/* hud.c : session-local typography for the overlay. */
+/* hud.c：界面字体辅助（全部共用 assets.c 的像素字体内存）。 */
 Font Game_GetUiFont(int kind, int size);
 void Game_ReleaseUiFonts(void);
 
 /* ------------------------------------------------------------------------- */
-/* render.c                                                                  */
+/* render.c —— 低分辨率场景 / billboard / 屏幕空间武器 / 后处理 / HUD / UI 绘制   */
 /* ------------------------------------------------------------------------- */
-void Render_Init(void);
+
+void Render_Init(void);                                 /* 初始化（依赖 Assets_Load 之后；建立尺寸相关状态） */
 void Render_Shutdown(void);
-void Render_Frame(void);
+void Render_Frame(void);                                /* 绘制整帧：3D 世界 + 精灵 + 视图武器 → post 后处理 → HUD */
+/* 画一个朝向相机的 billboard（世界空间）：uv 为图集子矩形 (x,y,w,h)，tint 为颜色 */
 void Render_DrawBillboard(Texture2D tex, Vector4 uv, Vector3 pos, float w, float h, Color tint);
-void Render_DrawViewModelLayer(void);
-/* Pixel UI helpers (render.c): 9-slice panel + horizontal 3-slice banner/button. */
+void Render_DrawViewModelLayer(void);                   /* 低分辨率目标内绘制武器视图（渲染顺序需要可单独调用） */
+/* 9-slice 面板（四角/边保持，中心拉伸）与水平 3-slice（按钮 / 横幅）绘制 */
 void UI_DrawNineSlice(Texture2D tex, Rectangle dst, float srcMargin, float scale, Color tint);
 void UI_DrawThreeSlice(Texture2D tex, Rectangle src, float capL, float capR, Rectangle dst, float scale, Color tint);
-Camera3D TitleCameraForFx(void);
-void Render_DrawViewModelInHud(void); /* internal helper, exported for ordering */
-bool Game_IsPlaying(void);
+Camera3D TitleCameraForFx(void);                        /* 标题界面的环绕相机 */
+void Render_DrawViewModelInHud(void);                   /* 内部辅助：HUD 阶段补画武器（保证遮挡顺序） */
+bool Game_IsPlaying(void);                              /* 状态 == STATE_PLAYING */
 
 /* ------------------------------------------------------------------------- */
-/* game.c (state machine, menus, overlays) + main.c                          */
+/* game.c（状态机、菜单、覆盖层）与 main.c                                       */
 /* ------------------------------------------------------------------------- */
-void Game_Init(void);
-void Game_Update(float dt);
-void Game_DrawOverlay(void);
-void Game_SetState(GameState s);
-void Game_StartNew(void);
-const char *Game_ObjectiveText(void);
-void Game_FormatTime(float seconds, char *out, size_t outSize);
 
-/* autoshot.c (only compiled when built with -DAUTOSHOT) */
+void Game_Init(void);                                   /* 载入关卡、初始化状态（Assets_Load 之后调用） */
+void Game_Update(float dt);                             /* 每帧逻辑入口：菜单输入 / 游玩更新 / 状态切换 */
+void Game_DrawOverlay(void);                            /* 绘制覆盖层：HUD、菜单、暂停、帮助、结算、开发者面板 */
+void Game_SetState(GameState s);                        /* 统一切换状态并重置计时 / 光标 */
+void Game_StartNew(void);                               /* 开始新一局：重置统计与关卡，进入 STATE_PLAYING */
+const char *Game_ObjectiveText(void);                   /* HUD 底部目标提示文本（随进度变化） */
+void Game_FormatTime(float seconds, char *out, size_t outSize); /* 秒 → "mm:ss" */
+
+/* autoshot.c（仅 -DAUTOSHOT 构建时使用）：自动截图 + 交互 / 流程回归 */
 void AutoShot_Run(void);
 
 #endif /* OBSIDIAN_KEEP_GAME_H */
