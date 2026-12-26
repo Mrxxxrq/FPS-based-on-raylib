@@ -118,6 +118,7 @@ Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pi
 
 必填：`id, nameCN, nameEN, magSize, maxReserve, pellets, damage, spreadDeg, fireDelay, reloadTime, autoFire, range, recoilPitch, recoilYaw, headMult, sound`（音效 key：`pistol/shotgun/smg/…`）。
 表现：`viewProfile`（`pistol | shotgun | smg`，选择引擎内置的换弹 / 上膛 / 泵动动画与准星习惯）、`sprites{idle,fire,fireB?,ui}`、`anchor`、`muzzleIdle`、`muzzleFire`、`muzzleFireB?`、`flashSize`、`muzzleTime/muzzlePower`、`shake`、`viewKick/fovKick`、`noiseRadius`、`fireVolume/impactVolume`、`comboTime`、`kick{x,y,roll,equipRoll,reloadDrop}`、`gunOffset`、`reticle{gap,spread,arm,color?}`。
+`shake` 现在专指**开火镜头抖动冲量**（v2.3 起；受伤 / 击杀 / 铁闸用另一套通用抖动，互不覆盖）：每次开火把 `shake` 加到 `Player.fireShake`（上限 2.0），以 `exp(-8*dt)` 衰减；展示相机 `Player_GetCamera` 把它映射成 yaw 0.055 rad、pitch 0.045 rad、roll 0.020 rad、相机 X 0.010 m / Y 0.014 m 每单位的高频抖动，瞄准相机 `Player_GetAimCamera` 不含它。当前值 **手枪 0.40 < 冲锋枪 0.44 < 霰弹 1.35**，单发峰值约 1.16° / 1.28° / 3.95°；冲锋枪 0.085 s 连发的稳态冲量约 `0.44/(1-exp(-8*0.085)) ≈ 0.89`，即持续约 2.6° 的晃动。`damage` 是单颗弹丸伤害（霰弹还要乘 `pellets` 并按距离衰减，见 `ResolveFiring`）；当前 手枪 32、冲锋枪 18、霰弹 16×8（v2.3 由 22 / 13 / 11 上调）。
 
 ### enemies.json（数组顺序 = 原型下标；上限 `MAX_ENEMY_TYPES=8`）
 
@@ -149,6 +150,20 @@ Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pi
 `gateRequiresRelics`、`startWeapon`、`startLoadout[{weapon,mag,reserve}]`、`allRelicsMessageKey`、`objectives[]`。
 `objectives[]` 顺序匹配，第一项满足所有条件者生效；可用条件：`ifDoorOpen`（door id）、`ifDoorClosed`、`ifRelicsAtLeast`（数字）、`ifDevAllRelics:true`、`ifDevUnlocked:true`；`text` 是 locale key，可含 `{relic}{got}{need}{missing}`。
 注意：`gateRequiresRelics` 与 `objectives` 里的阈值需要内容作者保持一致（当前都是 3），引擎不会替你把 `ifRelicsAtLeast` 改写成 `relicRequired`。
+
+`movement{}`（v2.3 新增，玩家手感全部在内容包里调，不用重编译）：
+
+| 字段 | 含义 | 默认 / 当前值 | v2.3 之前 |
+|---|---|---|---|
+| `walkSpeed` | 地面步行速度（X/Z 水平，m/s） | 4.8 | 3.5（硬编码） |
+| `sprintSpeed` | 按住 Shift 前进的冲刺速度（X/Z 水平，m/s） | 7.6 | 5.6 |
+| `crouchSpeed` | 下蹲移动速度（X/Z 水平，m/s） | 2.8 | 2.1 |
+| `jumpVelocity` | 起跳瞬间的竖直速度（Y 轴，m/s）；跳跃高度 = v²/(2g) ≈ 1.28 m | 6.2 | 5.3 |
+| `gravity` | 重力加速度（m/s²） | 15.0 | 15.0 |
+| `groundAccel` | 地面速度趋近速率（指数插值 `1-exp(-a*dt)`，越大起步 / 停步越干脆） | 18.0 | 16.0 |
+| `airAccel` | 空中速度趋近速率（空中转向响应） | 6.0 | 4.5 |
+
+这些字段都不是必填：缺省 / 非正数会回落到上表默认值（见 `content.c LoadRules`）。脚步节拍以 `walkSpeed` 为基准（`stepTimer -= dt * hs / walkSpeed`），所以提高移速不会让脚步声成倍加速。
 
 ### locale/zh-CN.json
 

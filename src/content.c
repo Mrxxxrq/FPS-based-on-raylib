@@ -478,6 +478,14 @@ static void LoadRules(const char *path)
     g_rules.maxHealth = 100.0f; g_rules.maxArmor = 100.0f;
     g_rules.startHealth = 100.0f; g_rules.startArmor = 0.0f;
     g_rules.startPitch = -0.03f;
+    /* v2.3 玩家移动手感默认值（rules.json 的 movement{} 可逐项覆盖）。 */
+    g_rules.walkSpeed = 4.8f;
+    g_rules.sprintSpeed = 7.6f;
+    g_rules.crouchSpeed = 2.8f;
+    g_rules.jumpVelocity = 6.2f;
+    g_rules.gravity = 15.0f;
+    g_rules.groundAccel = 18.0f;
+    g_rules.airAccel = 6.0f;
     CopyStr(g_rules.relicName, sizeof(g_rules.relicName), "圣印");
     CopyStr(g_rules.relicShort, sizeof(g_rules.relicShort), "圣印");
     g_rules.relicRequired = 3;
@@ -500,6 +508,26 @@ static void LoadRules(const char *path)
     if (g_rules.startWeapon < 0 && g_weaponCount > 0) g_rules.startWeapon = 0;
     CopyStr(g_rules.allRelicsMessageKey, sizeof(g_rules.allRelicsMessageKey),
             Json_Str(Json_Get(root, "allRelicsMessageKey"), "msg.all_relics"));
+
+    /* movement{}：玩家 X/Z 水平速度、Y 起跳速度、重力与加减速响应。全部走内容包，
+     * 改手感不用重新编译；非正数视为无效并回落到上面的默认值。 */
+    const JsonValue *mv = Json_Get(root, "movement");
+    if (mv) {
+        g_rules.walkSpeed    = (float)Json_Num(Json_Get(mv, "walkSpeed"), g_rules.walkSpeed);
+        g_rules.sprintSpeed  = (float)Json_Num(Json_Get(mv, "sprintSpeed"), g_rules.sprintSpeed);
+        g_rules.crouchSpeed  = (float)Json_Num(Json_Get(mv, "crouchSpeed"), g_rules.crouchSpeed);
+        g_rules.jumpVelocity = (float)Json_Num(Json_Get(mv, "jumpVelocity"), g_rules.jumpVelocity);
+        g_rules.gravity      = (float)Json_Num(Json_Get(mv, "gravity"), g_rules.gravity);
+        g_rules.groundAccel  = (float)Json_Num(Json_Get(mv, "groundAccel"), g_rules.groundAccel);
+        g_rules.airAccel     = (float)Json_Num(Json_Get(mv, "airAccel"), g_rules.airAccel);
+    }
+    if (g_rules.walkSpeed <= 0.1f) g_rules.walkSpeed = 4.8f;
+    if (g_rules.sprintSpeed <= 0.1f) g_rules.sprintSpeed = 7.6f;
+    if (g_rules.crouchSpeed <= 0.1f) g_rules.crouchSpeed = 2.8f;
+    if (g_rules.jumpVelocity <= 0.1f) g_rules.jumpVelocity = 6.2f;
+    if (g_rules.gravity <= 0.1f) g_rules.gravity = 15.0f;
+    if (g_rules.groundAccel <= 0.1f) g_rules.groundAccel = 18.0f;
+    if (g_rules.airAccel <= 0.1f) g_rules.airAccel = 6.0f;
 
     const JsonValue *lo = Json_Get(root, "startLoadout");
     int ln = Json_Count(lo);

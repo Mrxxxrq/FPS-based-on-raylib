@@ -528,7 +528,9 @@ static void FireWeapon(void)
 
     Enemy_AlertNoise(p->pos, d->noiseRadius);
 
-    Camera3D cam = Player_GetCamera();
+    /* 瞄准相机不含本枪 / 连发累积的开火画面抖动，保证「画面震、弹道不随机」；
+     * 之前一枪注入的后坐力（kickPitch / kickYaw）仍在相机里，所以弹道依旧随压枪上抬。 */
+    Camera3D cam = Player_GetAimCamera();
     Vector3 eye = cam.position;
     Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, eye));
     Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, cam.up));
@@ -538,7 +540,11 @@ static void FireWeapon(void)
         FX_SpawnMuzzleSmoke(Vector3Add(muz, Vector3Scale(fwd, .17f)), fwd, (Color){168,160,150,150});
         FX_SpawnMuzzleSmoke(Vector3Add(Vector3Add(muz, Vector3Scale(fwd, .34f)), Vector3Scale(right, RandF(-.08f, .08f))), fwd, (Color){150,144,136,115});
     }
-    Player_AddShake(p->shot.shakeAmount);
+    /* v2.3 开火画面抖动：单独累计到 fireShake，不再混入受伤 / 击杀 / 铁闸用的通用 shake。
+     * 每枪注入 weapons.json 的 shake 冲量：霰弹 1.35 > 冲锋枪 0.44 > 手枪 0.40；冲锋枪靠
+     * 0.085s 的连发间隔把冲量叠成持续晃动（稳态峰值 ≈ 0.89），霰弹是单发最重的一记。
+     * 只作用于展示相机（Player_GetCamera）；瞄准用的 Player_GetAimCamera 不含它，弹道不受影响。 */
+    p->fireShake = ClampF(p->fireShake + d->shake, 0.0f, 2.0f);
     p->shot.left = p->muzzleSide > 0.0f;
     float baseSpread = d->spreadDeg * DEG2RAD * (1.0f + sinf(p->bobPhase * 2.0f) * p->bobAmount * 0.10f);
     if (w != 1) baseSpread = d->spreadDeg * DEG2RAD;
@@ -803,6 +809,7 @@ void Player_Update(float dt)
     if (p->dead) {
         if (p->hurtFlash > 0.0f) p->hurtFlash -= dt * 1.2f;
         if (p->shake > 0.0f) p->shake *= expf(-5.0f * dt);
+        if (p->fireShake > 0.0f) p->fireShake *= expf(-8.0f * dt);
         return;
     }
 
@@ -832,6 +839,10 @@ void Player_Update(float dt)
     if (fabsf(p->stepOffsetY) < 0.0005f) p->stepOffsetY = 0.0f;
     p->shake *= expf(-4.2f * dt);
     if (p->shake < 0.002f) p->shake = 0.0f;
+    /* 开火抖动衰减得比受伤抖动快：单发是短促的一记「顿」；连发的冲锋枪在
+     * 0.085s 的射击间隔内只来得及衰减到约 0.51，会稳定在一个持续的小幅晃动上。 */
+    p->fireShake *= expf(-8.0f * dt);
+    if (p->fireShake < 0.002f) p->fireShake = 0.0f;
 
     UpdateWeapon(p, dt);
 
@@ -863,12 +874,13 @@ void Player_Update(float dt)
         mf /= l; ms /= l;
     }
     bool sprint = IsKeyDown(KEY_LEFT_SHIFT) && mf > 0.1f && !p->crouch && p->onGround;
-    float speed = p->crouch ? 2.1f : (sprint ? 5.6f : 3.5f);
+    /* v2.3：水平速度全部来自 rules.json → movement{}（步行 4.8 / 冲刺 7.6 / 蹲行 2.8 m/s）。 */
+    float speed = p->crouch ? g_rules.crouchSpeed : (sprint ? g_rules.sprintSpeed : g_rules.walkSpeed);
     float fx = sinf(p->yaw), fz = -cosf(p->yaw);
     float rx = cosf(p->yaw), rz = sinf(p->yaw);
     float wx = (fx * mf + rx * ms) * speed;
     float wz = (fz * mf + rz * ms) * speed;
-    float accel = p->onGround ? 16.0f : 4.5f;
+    float accel = p->onGround ? g_rules.groundAccel : g_rules.airAccel;
     float k = 1.0f - expf(-accel * dt);
     p->vx += (wx - p->vx) * k;
     p->vz += (wz - p->vz) * k;
@@ -895,7 +907,8 @@ void Player_Update(float dt)
     p->landImpact += (ClampF(p->vy * 0.041f, -0.19f, 0.19f) - p->landImpact) * fminf(1.0f, dt * 16.0f);
 
     if (p->onGround && IsKeyPressed(KEY_SPACE) && !p->crouch) {
-        p->vy = 5.3f;
+        /* 起跳初速度（竖直 Y 轴）同样来自 rules.json → movement.jumpVelocity。 */
+        p->vy = g_rules.jumpVelocity;
         p->onGround = false;
         Assets_PlaySfxPitch(StepSoundAt(p, rand() % 4), 0.42f, 0.84f);
     }
@@ -921,7 +934,7 @@ void Player_Update(float dt)
         }
     }
     if (!p->onGround) {
-        p->vy -= 15.0f * dt;
+        p->vy -= g_rules.gravity * dt;
         float ny = p->pos.y + p->vy * dt;
         if (p->vy > 0.0f) {
             float ceilY = 0.0f;
@@ -949,7 +962,8 @@ void Player_Update(float dt)
     float hs = sqrtf(p->vx * p->vx + p->vz * p->vz);
     p->sprintBlend += ((sprint && hs > 1.8f ? 1.0f : 0.0f) - p->sprintBlend) * fminf(1.0f, dt * 7.0f);
     if (p->onGround && hs > 0.6f) {
-        p->stepTimer -= dt * (hs / 3.5f);
+        /* 脚步节拍以「步行速度」为基准：提速后步频依然跟得上，但不会成倍抽风。 */
+        p->stepTimer -= dt * (hs / g_rules.walkSpeed);
         if (p->stepTimer <= 0.0f) {
             p->stepTimer = 0.48f;
             SfxId st = StepSoundAt(p, rand() % 4);
@@ -1028,12 +1042,17 @@ void Player_Update(float dt)
 }
 
 /*
- * Player_GetCamera —— 构造当前帧的第一人称相机（render.c 与 FireWeapon 的射线起点共用）。
- * 叠加：走路上下摆动（bobY）、落地下沉（landKick）、受伤 / 射击抖动（多频正弦 × shake）、
- *       后坐力偏移（kickPitch/kickYaw）、滚转（roll）；FOV = 64 + fovKick（开火瞬间冲击）。
- * 相机位置 = 脚底 + eyeOffset + 摆动；朝向由 yaw / pitch 决定（0 朝 -Z）。
+ * BuildPlayerCamera —— 第一人称相机内部构造（withFireShake 决定是否叠加开火画面抖动）。
+ * 叠加：走路上下摆动（bobY）、落地下沉（landKick）、受伤 / 击杀抖动（中频正弦 × shake）、
+ *       后坐力偏移（kickPitch/kickYaw，弹簧回正）、滚转（roll）、FOV = 64 + fovKick。
+ *       withFireShake=true 时再叠加开火专用抖动（高频正弦 × fireShake）：
+ *         · 朝向：yaw / pitch / roll 三轴零均值高频抖动（14–42 Hz），让准星与地平线一起震；
+ *         · 位置：相机 X / Y 小幅位移，给霰弹这种大冲量增加「往上一顶」的实体感。
+ *       幅度：yaw 0.055 rad/单位、pitch 0.045 rad/单位、roll 0.020 rad/单位、
+ *             相机 X 0.010 m/单位、Y 0.014 m/单位。单发峰值 = 上述幅度 × weapons.json 的 shake。
+ * 相机位置 = 脚底 + eyeOffset + 摆动（+ 开火位置抖动）；朝向由 yaw / pitch 决定（0 朝 -Z）。
  */
-Camera3D Player_GetCamera(void)
+static Camera3D BuildPlayerCamera(bool withFireShake)
 {
     Player *p = &g_player;
     float bobY = sinf(p->bobPhase * 2.0f) * 0.030f * p->bobAmount;
@@ -1044,12 +1063,23 @@ Camera3D Player_GetCamera(void)
     float spitch = (sinf(t * 43.0f + 0.9f) * 0.7f + sinf(t * 67.0f) * 0.3f) * sh * 0.040f;
     float roll = (sinf(t * 37.0f) * 0.72f + sinf(t * 53.0f + 0.6f) * 0.28f) * sh * 0.016f + p->kickYaw * 0.55f;
 
+    float jitterX = 0.0f, jitterY = 0.0f;
+    if (withFireShake && p->fireShake > 0.0f) {
+        float fs = p->fireShake;
+        /* 开火抖动：比受伤抖动高一个频段（154–263 rad/s），相位互不相同，读起来是「震」不是「晃」。 */
+        syaw   += (sinf(t * 154.0f + 0.7f) * 0.62f + sinf(t * 231.0f + 2.1f) * 0.38f) * fs * 0.055f;
+        spitch += (sinf(t * 181.0f + 1.3f) * 0.60f + sinf(t * 263.0f + 0.2f) * 0.40f) * fs * 0.045f;
+        roll   += sinf(t * 203.0f + 0.4f) * fs * 0.020f;
+        jitterX = sinf(t * 167.0f + 0.9f) * fs * 0.010f;
+        jitterY = sinf(t * 191.0f + 0.2f) * fs * 0.014f;
+    }
+
     float yaw = p->yaw + p->kickYaw + syaw;
     float pitch = ClampF(p->pitch + p->kickPitch + spitch, -1.40f, 1.40f);
 
     Camera3D cam;
     memset(&cam, 0, sizeof(cam));
-    cam.position = (Vector3){ p->pos.x, p->pos.y + eye + p->stepOffsetY, p->pos.z };
+    cam.position = (Vector3){ p->pos.x + jitterX, p->pos.y + eye + p->stepOffsetY + jitterY, p->pos.z };
     cam.target = (Vector3){
         cam.position.x + sinf(yaw) * cosf(pitch),
         cam.position.y + sinf(pitch),
@@ -1059,6 +1089,23 @@ Camera3D Player_GetCamera(void)
     cam.fovy = 64.0f + p->fovKick;
     cam.projection = CAMERA_PERSPECTIVE;
     return cam;
+}
+
+/*
+ * Player_GetCamera —— 展示用相机（render.c / fx.c）：含开火画面抖动，这就是玩家在屏幕上看到的画面。
+ */
+Camera3D Player_GetCamera(void)
+{
+    return BuildPlayerCamera(true);
+}
+
+/*
+ * Player_GetAimCamera —— 瞄准用相机（FireWeapon 的射线起点 / 方向）：不含开火画面抖动，
+ * 否则冲锋枪连发会靠抖动随机改变弹道。后坐力（kickPitch / kickYaw）与受伤抖动照旧保留。
+ */
+Camera3D Player_GetAimCamera(void)
+{
+    return BuildPlayerCamera(false);
 }
 
 /* ------------------------------------------------------------------------- */

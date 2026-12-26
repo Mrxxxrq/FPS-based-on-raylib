@@ -537,7 +537,8 @@ typedef struct Player {
     bool hitMarkerKill;
     bool hitMarkerHead;
     float hurtFlash;      /* 受伤红屏闪计 */
-    float shake;          /* 镜头抖动强度 */
+    float shake;          /* 通用镜头抖动强度（受伤 / 击杀 / 铁闸等） */
+    float fireShake;      /* 开火专用镜头抖动强度（每枪注入、快速衰减，与受伤抖动分开累计） */
     float lastDamageTime; /* 上次受伤时刻（HUD 低血预警 / 回血用） */
 
     int sigils;           /* 已收集的黑曜圣印数（0..3） */
@@ -696,6 +697,14 @@ typedef struct ContentRules {
     int startLoadoutCount;
     struct { int weapon; int mag; int reserve; } startLoadout[MAX_WEAPONS];
     char allRelicsMessageKey[40];
+    /* 玩家移动手感（rules.json → movement{}，v2.3 起由内容驱动；默认值见 content.c LoadRules） */
+    float walkSpeed;      /* 地面步行速度（X/Z 水平，m/s） */
+    float sprintSpeed;    /* 按住 Shift 前进的冲刺速度（X/Z 水平，m/s） */
+    float crouchSpeed;    /* 下蹲移动速度（X/Z 水平，m/s） */
+    float jumpVelocity;   /* 起跳瞬间的竖直速度（Y，m/s） */
+    float gravity;        /* 重力加速度（m/s²） */
+    float groundAccel;    /* 地面速度趋近速率（越大起步 / 停步越干脆） */
+    float airAccel;       /* 空中速度趋近速率（空中转向响应） */
 } ContentRules;
 extern ContentRules g_rules;
 
@@ -996,7 +1005,8 @@ void Level_DropLootTable(int tableIdx, Vector3 pos);
 
 void Player_ResetForLevel(void);                        /* 新开局 / 重开：重置玩家并恢复开发者解锁的武器 */
 void Player_Update(float dt);                           /* 每帧更新（输入、移动、武器、交互、镜头） */
-Camera3D Player_GetCamera(void);                        /* 当前玩家视角相机（render.c 使用） */
+Camera3D Player_GetCamera(void);                        /* 当前玩家视角相机（render.c / fx.c 使用，含开火画面抖动） */
+Camera3D Player_GetAimCamera(void);                     /* 瞄准用相机：不含开火抖动，保证画面抖但不影响弹道 */
 void Player_Damage(float dmg, Vector3 from);            /* 受伤（护甲吸收 50%；invulnerable 时忽略） */
 void Player_AddShake(float amount);
 bool Player_CanPickup(PickupKind kind);                 /* 是否可拾取（满血 / 满甲 / 已拥有 / 弹药上限等） */
@@ -1006,6 +1016,7 @@ void Player_DrawHitmarker(void);                        /* 绘制准星 / 命中
 const char *Player_CurrentInteractPrompt(void);         /* 准星下方交互提示（NULL 表示不显示） */
 void Player_Interact(void);                             /* 按 E：开门 / 开铁闸 / 推密墙（Player_Update 内调用） */
 void Player_ProbeInteraction(void);                     /* 每帧探测准星指向的可交互格并生成提示 */
+void Player_TestFire(void);                             /* 测试用：绕过扳机状态直接开一枪（走完整 FireWeapon 流程） */
 int Player_CurrentWeapon(void);
 void Player_RequestWeapon(int slot);                    /* 请求切枪：处理收枪 / 举枪 / 取消 / 最后请求优先 */
 void Player_DrawShotFeedback(void);                     /* 命中火花等 2D 反馈（HUD 空间） */

@@ -79,7 +79,7 @@
 
 ---
 
-## v2.2 修复轮（2026-12，当前最新）：火盆 / 油桶悬空 & 传送门固定朝向
+## v2.2 修复轮（2026-12）：火盆 / 油桶悬空 & 传送门固定朝向
 
 > 用户截图反馈：所有火盆、油桶都是浮空的（猜测是摆放 z 轴高度没注意），最后的圣所通关门不应该面朝玩家、要固定。两个问题都不在关卡摆放数据里。以下 `pos.y` 均指高度轴。
 
@@ -104,6 +104,49 @@
 - `tools/run_autoshot.ps1`：compile_exit=0、run_exit=0；日志无 WARNING / ERROR；旧断言（INTERACT / HEIGHT / STEP / PROP / LEDGE / ASSET3D）全部保持通过，新增 GROUND / PORTAL 全部通过。截图节点从 16 张增加到 18 张。
 - `README.md` 新增 v2.2 段（含 `docs/screenshots/portal_fixed.png`、`barrel.png`）并刷新 hall / chapel / shrine / stairs / brazier 展示图；`DEVELOPMENT_GUIDE_v2.md` 增 §4.7 场景精灵，补踩坑 18–20 与 v2.2 回归说明；`CONTENT_GUIDE.md` 写明 `landmarks[].yawDeg` 语义与「`props[].pos.y` 是底面高度，圆柱 pivot 由引擎处理」。
 - 未新增贴图 / 模型 / 依赖；未改 `props[]` 数据。
+
+---
+
+## v2.3 手感轮（2026-12，当前最新）：更快移动 / 更高武器伤害 / 分武器开火画面抖动
+
+> 用户反馈：“角色走得太慢，没有 Doom 的爽感；把角色的 x、y 速度参数调高一点；武器伤害调高；开枪时加入画面抖动，抖动程度霰弹 > 冲锋枪 > 手枪；增强打击感。”只动手感数值与相机表现，不改地图 / 敌人 / 掉落 / 关卡逻辑。所有可调数值都在资源包里。
+
+### 1. 移动：X/Z 水平速度与 Y 起跳速度上调，并全部数据化
+
+- 之前 `Player_Update` 里硬编码：步速 `crouch ? 2.1 : (sprint ? 5.6 : 3.5)`、起跳 `vy = 5.3`、重力 `15.0`、加速度 `onGround ? 16 : 4.5`、脚步节拍基准 `3.5`。
+- 现在 `ContentRules` 增加 `walkSpeed / sprintSpeed / crouchSpeed / jumpVelocity / gravity / groundAccel / airAccel`，由 `content.c LoadRules` 读取 `resources/defs/rules.json → movement{}`（缺项 / 非正数回落到默认值），`Player_Update` 只读 `g_rules.*`。
+- 数值：步行 **3.5 → 4.8 m/s**、冲刺 **5.6 → 7.6 m/s**、蹲行 **2.1 → 2.8 m/s**（X/Z 水平）；起跳初速度 **5.3 → 6.2 m/s**（Y 竖直，跳跃高度 `v²/(2g)` 约 0.94 → 1.28 m）；地面加速 16 → 18、空中加速 4.5 → 6.0；重力保持 15.0。冲刺仍只在向前 + 在地面 + 未蹲时生效；冲刺惊动半径 6.5 m、蹲行静步等规则不变。
+- 脚步节拍 `stepTimer -= dt * hs / walkSpeed`（原 `/3.5`）：以步行速度为基准，提速后频率保持原来的相对节奏，不会成倍加快。
+- 注意（未改）：`PLAYER_EYE` 1.65 / 碰撞半径 0.30 / 步高 0.36 等仍是 `game.h` 常量；本次仅移动速度 / 起跳进了内容包。
+
+### 2. 武器伤害上调（`resources/defs/weapons.json → damage`）
+
+| 武器 | 旧单颗伤害 | 新单颗伤害 | 满命中单发总伤（旧 → 新） | 说明 |
+|---|---|---|---|---|
+| 手枪 pistol | 22.0 | **32.0** | 22 → 32 | 爆头 ×2.6：57.2 → 83.2（守卫 48 HP 仍一枪头） |
+| 冲锋枪 smg | 13.0 | **18.0** | 13 → 18 | 守卫 4 发 → 3 发，精锐 7 发 → 5 发 |
+| 霰弹枪 shotgun | 11.0 | **16.0** | 8 颗 × 11 = 88 → 8 颗 × 16 = **128** | 仍有距离衰减 `clamp(1.05-0.55*d/range, .40, 1)`；爆头 ×1.7 |
+
+按躯干伤害粗算（不含衰减 / 爆头）：守卫 48 HP 手枪 3 枪 → 2 枪；精锐 84 HP 手枪 4 枪 → 3 枪、冲锋枪 7 发 → 5 发；审判官 380 HP 手枪 18 枪 → 12 枪。`ResolveFiring` 对敌人和可破坏道具都使用 `d->damage`，所以木箱 / 油桶 / 长椅也同步变脆。未改敌人 HP / 伤害、弹药量、掉落与 `headMult`。
+
+### 3. 开火画面抖动：开火专用层 + 霰弹 > 冲锋枪 > 手枪
+
+- 之前 `weapons.json → shake` 走通用 `Player_AddShake()`，和受伤 / 击杀 / 铁闸抖动共用一个 `p->shake`（`exp(-4.2dt)` 衰减，yaw/pitch 系数 0.045/0.040），值也偏小：手枪 0.34、冲锋枪 0.12、霰弹 1.15——冲锋枪还小于手枪。
+- 现在新增 `Player.fireShake`（0..2.0）：`FireWeapon` 每枪 `fireShake = clamp(fireShake + d->shake, 0, 2)`，`Player_Update` 里 `fireShake *= exp(-8dt)` 衰减（<0.002 归零）；`Player_AddShake` 的通用 `shake` 继续只服务受伤（`Player_Damage`）、击杀（`ResolveFiring`）与开铁闸（`Player_Interact`）。两者独立累加，不会互相清掉。
+- 相机拆分：`BuildPlayerCamera(bool withFireShake)` 为内核；`Player_GetCamera()`（展示；`render.c` 整帧与 `fx.c` 粒子朝向）带开火抖动；新增 `Player_GetAimCamera()`（`FireWeapon` 的枪口 / 射线起点与方向）不带开火抖动。这样画面在震、弹道不因抖动随机偏移；后坐力 `kickPitch / kickYaw` 两套相机都含，压枪效果不变。
+- 开火抖动映射（`t = g_game.time`，`fs = fireShake`，作用于展示相机）：
+  - yaw 加 `(sin(154t+0.7)*0.62 + sin(231t+2.1)*0.38) * fs * 0.055` rad
+  - pitch 加 `(sin(181t+1.3)*0.60 + sin(263t+0.2)*0.40) * fs * 0.045` rad
+  - roll 加 `sin(203t+0.4) * fs * 0.020` rad
+  - 相机 X 加 `sin(167t+0.9) * fs * 0.010` m，相机 Y 加 `sin(191t+0.2) * fs * 0.014` m
+  频率 14–42 Hz，比受伤抖动（29–67 rad/s≈4.6–10.7 Hz）高一个频段，读感是“震”而不是“晃”。
+- `weapons.json → shake` 新值：手枪 **0.40**、冲锋枪 **0.44**、霰弹 **1.35**（旧 0.34 / 0.12 / 1.15）。`fireShake` 是累加的：冲锋枪 0.085s 连发时稳态峰值 `a/(1-exp(-8*0.085)) ≈ 0.88`（按 0.44 计算约 0.892），持续的高频晃动；霰弹 1.35 是单发最重的一记。实测单发峰值偏转角（12 个采样点，展示相对瞄准）：手枪 **1.16°**、冲锋枪 **1.28°**、霰弹 **3.95°**；连发时冲锋枪约 2.6° 峰值持续晃动。因此观感强度 **霰弹 > 冲锋枪 > 手枪**。`shot.shakeAmount = d->shake` 仍保留，仅作本次开火冲量记录。
+
+### 4. 验证与文档
+
+- 新增 `FEEL TEST`（`autoshot.c` G 段）：`walk=4.80 sprint=7.60 crouch=2.80 jump=6.20 | damage pistol/smg/shotgun=32.0/18.0/16.0x8 | shotShake pistol=0.40 smg=0.44(steady 0.89) shotgun=1.35 | kickDeg=1.16/1.28/3.95 | order=1 aimPure=1 tuned=1`。做法：保存 `g_player` → 依次设武器 / 弹匣 / 清零抖动 / 抬枪口朝天花板 → 调真实 `Player_TestFire()`（`FireWeapon` 全流程）→ 读回冲量；在 12 个时间点比较展示相机与瞄准相机 target 得峰值偏转角；再把 `fireShake` 临时置 0 比较瞄准相机完全相同；最后恢复 `g_player`。`Player_TestFire` 之前没有头文件声明（仅 player.c 内定义），本轮在 `game.h` 补了原型。
+- `tools/run_autoshot.ps1` 的筛选加入 `FEEL TEST`；全部旧断言（INTERACT / HEIGHT / STEP / PROP / LEDGE / ASSET3D / GROUND / PORTAL）保持通过；日志 0 WARNING / ERROR。
+- 文档：`README.md` 新增 v2.3 段与测试日志；`CONTENT_GUIDE.md` weapons 的 `shake` / `damage` 语义与 rules 的 `movement{}` 字段表；`DEVELOPMENT_GUIDE_v2.md` 新增 §4.8、§6 FEEL 回归与踩坑 21–22、§8 已知限制；本文件。
 
 ---
 

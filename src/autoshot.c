@@ -92,6 +92,7 @@ static void ShotSim(int frames)
     }
     g_player.hurtFlash = 0.0f;
     g_player.shake = 0.0f;
+    g_player.fireShake = 0.0f;
     g_player.kickPitch = g_player.kickYaw = 0.0f;
     g_player.kickVelPitch = g_player.kickVelYaw = 0.0f;
     g_player.viewKick = 0.0f;
@@ -430,9 +431,77 @@ void AutoShot_Run(void)
         }
     }
 
-    /* 16 - close-up of a great-hall corner brazier: solid body, grounded and shadowed */
-    for (int i = 0; i < MAX_ENEMIES; i++) g_enemies[i].active = false;   /* clean showcase frame */
+    /* G) Game-feel tuning (v2.3): faster movement (X/Z horizontal + Y jump impulse) driven by
+     * rules.json → movement{}, higher weapon damage, and a dedicated per-shot camera kick
+     * whose magnitude must satisfy shotgun > SMG > pistol.  Player_TestFire runs the real
+     * FireWeapon path, so the shake values read back are the ones the game actually applies. */
+    for (int i = 0; i < MAX_ENEMIES; i++) g_enemies[i].active = false;   /* clean showcase frame from here on */
     for (int i = 0; i < MAX_MESSAGES; i++) g_messages[i].life = 0.0f;
+    {
+        int wiPistol = Content_FindWeapon("pistol"), wiSmg = Content_FindWeapon("smg"), wiShotgun = Content_FindWeapon("shotgun");
+        int wi[3] = { wiPistol, wiSmg, wiShotgun };
+        Player saved = g_player;
+        float shakeBy[3] = { 0.0f, 0.0f, 0.0f };
+        float kickDeg[3] = { 0.0f, 0.0f, 0.0f };   /* peak view-vs-aim angular deflection, degrees */
+        bool camKick[3] = { false, false, false };
+        bool aimPure = true;
+        for (int k = 0; k < 3; k++) {
+            if (wi[k] < 0) continue;
+            g_player.weapon = wi[k];
+            g_player.mag[wi[k]] = 3;
+            g_player.fireCooldown = 0.0f;
+            g_player.reloading = false;
+            g_player.holstering = false;
+            g_player.equipPhase = 1.0f;
+            g_player.fireShake = 0.0f;
+            g_player.shake = 0.0f;
+            g_player.pitch = 1.15f;   /* shoot at the ceiling: pure presentation test, no accidental kills */
+            Player_TestFire();
+            shakeBy[k] = g_player.shot.shakeAmount;   /* = weapons.json "shake" impulse */
+            /* The view camera must visibly move while the shot shake is alive... */
+            float baseTime = g_game.time;
+            float maxDelta = 0.0f;
+            Camera3D aim1 = Player_GetAimCamera();
+            for (int j = 0; j < 12; j++) {
+                g_game.time = baseTime + (float)j * 0.004f;
+                Camera3D vc = Player_GetCamera(), ac = Player_GetAimCamera();
+                float d = sqrtf((vc.target.x - ac.target.x) * (vc.target.x - ac.target.x) +
+                                (vc.target.y - ac.target.y) * (vc.target.y - ac.target.y) +
+                                (vc.target.z - ac.target.z) * (vc.target.z - ac.target.z));
+                if (d > maxDelta) maxDelta = d;
+            }
+            g_game.time = baseTime;
+            kickDeg[k] = maxDelta * RAD2DEG;
+            camKick[k] = maxDelta > 0.002f;
+            /* ...while the aim camera must be identical with or without fireShake (trajectories stay pure). */
+            float fsSave = g_player.fireShake;
+            g_player.fireShake = 0.0f;
+            Camera3D aim0 = Player_GetAimCamera();
+            g_player.fireShake = fsSave;
+            if (fabsf(aim1.target.x - aim0.target.x) + fabsf(aim1.target.y - aim0.target.y) + fabsf(aim1.target.z - aim0.target.z) > 1e-6f) aimPure = false;
+        }
+        g_player = saved;
+        const WeaponDef *wp = wiPistol >= 0 ? &g_weaponDefs[wiPistol] : NULL;
+        const WeaponDef *ws = wiSmg >= 0 ? &g_weaponDefs[wiSmg] : NULL;
+        const WeaponDef *wg = wiShotgun >= 0 ? &g_weaponDefs[wiShotgun] : NULL;
+        bool speedUp = g_rules.walkSpeed > 3.5f && g_rules.sprintSpeed > 5.6f && g_rules.crouchSpeed > 2.1f && g_rules.jumpVelocity > 5.3f;
+        bool dmgUp = wp && ws && wg && wp->damage > 22.0f && ws->damage > 13.0f && wg->damage > 11.0f;
+        bool order = shakeBy[2] > shakeBy[1] && shakeBy[1] > shakeBy[0];   /* shotgun > SMG > pistol */
+        /* sustained SMG peak while holding the trigger: impulse / (1 - decay over one fire interval) */
+        float smgSteady = ws ? ws->shake / (1.0f - expf(-8.0f * ws->fireDelay)) : 0.0f;
+        bool steadyOrder = smgSteady > shakeBy[0] && smgSteady < shakeBy[2];
+        bool kickOrder = kickDeg[2] > kickDeg[1] && kickDeg[1] > kickDeg[0];
+        bool tuned = speedUp && dmgUp && order && steadyOrder && kickOrder && aimPure && camKick[0] && camKick[1] && camKick[2];
+        /* NOTE: raylib TraceLog truncates at 255 chars, keep this line compact. */
+        TraceLog(LOG_INFO, "FEEL TEST: walk=%.2f sprint=%.2f crouch=%.2f jump=%.2f | damage pistol/smg/shotgun=%.1f/%.1f/%.1fx%d | shotShake pistol=%.2f smg=%.2f(steady %.2f) shotgun=%.2f | kickDeg=%.2f/%.2f/%.2f | order=%d aimPure=%d tuned=%d",
+                 g_rules.walkSpeed, g_rules.sprintSpeed, g_rules.crouchSpeed, g_rules.jumpVelocity,
+                 wp ? wp->damage : 0.0f, ws ? ws->damage : 0.0f, wg ? wg->damage : 0.0f, wg ? wg->pellets : 0,
+                 shakeBy[0], shakeBy[1], smgSteady, shakeBy[2],
+                 kickDeg[0], kickDeg[1], kickDeg[2], (int)order,
+                 (int)aimPure, (int)tuned);
+    }
+
+    /* 16 - close-up of a great-hall corner brazier: solid body, grounded and shadowed */
     g_player.hurtFlash = 0.0f; g_player.health = 100.0f;
     ShotPlace(19.2f, 21.25f, -95.0f, -6.0f);
     ShotRender(3, "shot_16_hall_brazier.png");

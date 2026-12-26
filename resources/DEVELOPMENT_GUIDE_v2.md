@@ -21,14 +21,14 @@
 | `world.c` | `World_LoadLevel`（解析关卡）；几何碰撞与高度（`World_GroundY` 地面点查询 / `World_StandY` 脚底圆支撑查询 / `World_CeilingHit` / `World_TryStepMove` / `World_AirMove` / `World_BlockedAt3D`）；射线（`World_RaycastFull`）；动态门；寻路 `World_RebuildNav`；Mesh 构建与材质；门 / 道具 / 阴影绘制；光照 uniform `World_SetupShader`；区域名与数据访问器；道具破坏 | `g_props[]`、`g_torches[]`、`g_worldLights[]` |
 | `level.c` | 重开一局：`World_LoadLevel("levels/obsidian_keep.json")` → 实例化道具 → `World_RebuildNav` → 生成拾取物 / 敌人 → `Player_ResetForLevel`；加权掉落表 `Level_DropLootTable` | `g_props`、`g_propCount` |
 | `assets.c` | 21 张世界贴图 + **运行时法线贴图**（`MakeNormalMap`）、天空、字体、音效、着色器（world/prop/sprite/post/shadow）、共享 billboard 网格、低分辨率目标；`Content_Load("game.json")` 与 `SetWindowTitle` | `g_texWorld[]`、`g_texNormal[]`、`g_*Shader`、`g_target` |
-| `player.c` | 玩家移动（地面 `World_TryStepMove` / 空中 `World_AirMove` / 竖直贴地与落地）、武器状态机（`Player_RequestWeapon` / `UpdateWeapon` / `FireWeapon` / `ResolveFiring`）、视图模型、拾取、门交互、准星反馈 | `g_player` |
+| `player.c` | 玩家移动（地面 `World_TryStepMove` / 空中 `World_AirMove` / 竖直贴地与落地；速度 / 起跳 / 加速度读 `g_rules` 的 `movement{}`）、武器状态机（`Player_RequestWeapon` / `UpdateWeapon` / `FireWeapon` / `ResolveFiring`）、开火镜头抖动 `fireShake`、视图模型、拾取、门交互、准星反馈 | `g_player` |
 | `enemy.c` | 原型驱动的敌人 AI：IDLE/CHASE/ATTACK/PAIN/DYING/DEAD、BFS 距离场（`Enemy_RebuildField`，复用 `World_NavBlocked`）、视线 / 点射 / 硬直、图集选帧；身体高度随 `pos.y` | `g_enemies[]`、`g_enemyCount` |
 | `fx.c` | 粒子、曳光、弹孔、血花、消息；拾取物（`Pickup_Spawn` 世界坐标、`Pickup_SpawnWorld` 贴地 + 防卡、`Pickup_DrawAll` 原型驱动） | `g_pickups[]`、`g_particles[]`、`g_messages[]` |
 | `render.c` | 相机选择、`World_SetupShader` ×2、3D 阶段（天空 → 静态世界 → 门 → 接地阴影 → 道具 → 精灵火焰 / 敌人 / 拾取物 / 贴花 → 曳光）、`post.fs`、第一人称武器、HUD、准星层 | `g_spriteViewYaw` |
 | `game.c` | 状态机、输入、菜单 / 覆盖层（文案经 `Loc_Get`）、目标条委托 `Content_ObjectiveText`、统计、`World_UpdateDoors(dt)` 每帧推进 | `g_game` |
 | `dev.c` | 开发者面板（选项文案来自 locale；武器循环按 `g_weaponCount`；补满用 `g_rules.maxHealth/maxArmor`） | `g_dev`、`g_devUI` |
 | `hud.c` | 字体辅助 | — |
-| `autoshot.c` | 仅 `-DAUTOSHOT`：18 张截图 + 交互断言（4 扇门）+ 高度 / 碰撞 / 资产接口 / 绘制回归（GROUND、PORTAL 等） | — |
+| `autoshot.c` | 仅 `-DAUTOSHOT`：18 张截图 + 交互断言（4 扇门）+ 高度 / 碰撞 / 资产接口 / 绘制 / 手感回归（GROUND、PORTAL、FEEL 等） | — |
 | `qa_*.c` | 空占位，保持预生成 FPS.make 的对象列表可构建 | — |
 
 `content.c` 与 `json.c` 是新文件；`FPS.make` 已手工加入 `content.o` / `json.o` 的规则。`build/premake5.lua` 使用通配符，premake 重新生成时会自动包含。
@@ -122,6 +122,17 @@ Render_Frame()                        [render.c]
 - `DrawLevelSprites` 里地标分两种：`kind=banner` → `DrawBillboardCut`（始终面向相机）；`kind=portal` → `DrawSpriteQuad(..., Render_LandmarkYawRad(l, cam))`。`Render_LandmarkYawRad` 对 portal 返回关卡数据 `landmarks[].yawDeg * DEG2RAD`（0 = 面向 +Z），对 banner 返回 billboard yaw；绘制与 `PORTAL TEST` 共用它。圣所传送门锚点 `(44.00, 2.83, 2.21)`，北墙内表面 z=2.20，即贴墙外 1 cm；`trigger` 仍在 `(44, 2.8, 4.29)`、半径 1.05，与面片位置解耦。
 - 火盆火焰仍是 billboard：锚点 `pos.y + 1.15*scale`，`fy = lightY - fh*0.55` 把底边压进碗口以下，这样火焰底部（暗红尾焰）被石碗挡住，只露出碗口以上的火苗。v2.2 之前碗和底座被画高半个身高，尾焰就从下方露出来成了“红条”；碗 / 底座落地后自然消失，无需改火焰参数。
 
+### 4.8 玩家手感：移动速度与开火镜头抖动（v2.3）
+
+- **移动数据化**：`ContentRules` 新增 `walkSpeed / sprintSpeed / crouchSpeed / jumpVelocity / gravity / groundAccel / airAccel`，`LoadRules` 从 `rules.json → movement{}` 读取（缺省 / 非正数回落 4.8 / 7.6 / 2.8 / 6.2 / 15 / 18 / 6）。`Player_Update` 里：`speed = crouch ? crouchSpeed : (sprint ? sprintSpeed : walkSpeed)`；`accel = onGround ? groundAccel : airAccel`；起跳 `vy = jumpVelocity`；空中 `vy -= gravity*dt`；脚步计时 `stepTimer -= dt*hs/walkSpeed`（以步行速度归一，提速不加速抽风）；bob 相位仍 `dt*hs*1.9`。跳跃高度 `v²/(2g)`：旧 5.3 → 0.936 m，新 6.2 → 1.281 m。
+- **开火抖动状态**：`Player.fireShake`（0..2.0）与通用 `Player.shake`（受伤 / 击杀 / 铁闸，`Player_AddShake`）分开。`FireWeapon` 每枪 `fireShake = clamp(fireShake + d->shake, 0, 2)`（`d->shake` 即 `weapons.json → shake`）；`Player_Update` 每帧 `fireShake *= exp(-8dt)`，<0.002 归零；死亡分支也衰减。当前 `shake`：手枪 0.40、冲锋枪 0.44、霰弹 1.35。冲锋枪在 0.085 s 间隔下稳态峰值 `≈ a/(1-exp(-8*0.085)) = 0.89`，所以实际观感 霰弹（1.35 单发）> 冲锋枪（0.89 持续）> 手枪（0.40 单发）。
+- **相机应用**：`Player_GetCamera()` = `BuildPlayerCamera(true)`，供 `render.c` 展示与 `fx.c` 粒子朝向；`Player_GetAimCamera()` = `BuildPlayerCamera(false)`，供 `FireWeapon` 算射线起点 / 方向。`BuildPlayerCamera` 在原有 bob / landKick / 受伤抖动 / kickPitch / kickYaw / roll / fovKick 之上，当 `withFireShake && fireShake>0` 时叠加：
+  - yaw `(sin(154t+.7)*.62 + sin(231t+2.1)*.38) * fs * 0.055`、pitch `(sin(181t+1.3)*.60 + sin(263t+.2)*.40) * fs * 0.045`、roll `sin(203t+.4) * fs * 0.020`（rad；零均值高频，14–42 Hz）；
+  - 相机位置 X `sin(167t+.9)*fs*0.010`、Y `sin(191t+.2)*fs*0.014`（米）。
+  开火抖动**不能**进入 `Player_GetAimCamera()`：否则冲锋枪连发时子弹方向会被抖动随机带偏；后坐力（`kickPitch/kickYaw`）两套相机都有，所以压枪照旧。
+- **伤害**：`weapons.json → damage` 是单颗弹丸伤害：手枪 32、冲锋枪 18、霰弹 16×8=128（霰弹仍乘 `clamp(1.05-0.55*d/range, .40, 1)` 的距离衰减；爆头乘 `headMult`）。`ResolveFiring` 中 `Enemy_TakeDamage(e, dmg, ...)` 与 `World_DamageProp(propIdx, d->damage, ...)` 都吃新值，无需改代码分支。
+- **回归**：`FEEL TEST` 见 `autoshot.c` 的 G) 段：读 `g_rules` / `g_weaponDefs` 断言速度与伤害上调；保存 `g_player` → 依次用 `Player_TestFire()` 真实走三把武器的 `FireWeapon` → 读回 `shot.shakeAmount` / `fireShake`；在 12 个时间采样点比较 `Player_GetCamera` 与 `Player_GetAimCamera` 的 target，得到 `kickDeg`（峰值偏转）并断言三者都 >0、顺序正确；再把 `fireShake` 临时清零比较 `Player_GetAimCamera` 完全一致（`aimPure`）。测试后恢复 `g_player`。
+
 ## 5. 内容层关键实现
 
 - `Content_Load(manifest)` 读取 `resources/game.json` 的各路径；为武器 / 敌人 / 拾取物加载贴图（`LoadPointTexture`）；解析时把 id 解析为下标（weaponIndex、lootTable、thenPickup…）。`Json_Free` 后所有字符串都已拷贝进定长字段。
@@ -131,7 +142,7 @@ Render_Frame()                        [render.c]
 - `EnemyDef`：`g_enemyDefs[MAX_ENEMY_TYPES]`；`Enemy_Spawn` 填运行时 `Enemy`；`Enemy_GetTexture(type)` 返回原型 `tex`；AI 的 `boss` / `painSound` / `alertPitch` / `shotPitch` / `deathPitch` / `stagger*` / `tint` / `muzzleColor` / `deathMessageKey` 全来自原型；死亡调用 `Pickup_DropLoot(e->pos, type)` → `Level_DropLootTable(def->lootTable, pos)`。
 - `PropTypeDef`：`g_propTypes[]`，关卡加载时把 `materialName` 解析为当前关卡的材质下标；`LoadProps` 从原型复制 `size`（可被关卡覆盖）、`solid/round`、`tint`、`hp`、`damageClass`、`lootTable` 到 `PropDef`；`InstantiateProps` 复制进 `g_props[]`。
 - `LootTable/LootEntry`：`Level_DropLootTable` 先按 `weight` 和抽一项，再遍历 `always`（weight≤0）与选中项；`conditional` 条目按 `g_player.owned[ifOwnedWeapon]` 选 `then/else`；`offset` 加到掉落点。道具破坏 `Level_OnPropDestroyed` 与敌人掉落 `Pickup_DropLoot` 共用它。
-- `ContentRules g_rules` + `ObjectiveRule s_objectives[]`：`Content_ObjectiveText()` 依 `doorOpen → doorClosed → relicsAtLeast → dev flags → text` 判定；`game.h` 的 `Game_ObjectiveText` 直接返回它。`gateRequiresRelics` 用于 `UpdateInteraction` 与交互消息；`allRelicsMessageKey` 是集齐遗物的播报文案。
+- `ContentRules g_rules` + `ObjectiveRule s_objectives[]`：`Content_ObjectiveText()` 依 `doorOpen → doorClosed → relicsAtLeast → dev flags → text` 判定；`game.h` 的 `Game_ObjectiveText` 直接返回它。`gateRequiresRelics` 用于 `UpdateInteraction` 与交互消息；`allRelicsMessageKey` 是集齐遗物的播报文案。v2.3 起 `g_rules` 还带 `walkSpeed / sprintSpeed / crouchSpeed / jumpVelocity / gravity / groundAccel / airAccel`（来自 `rules.json → movement{}`，见 §4.8）。
 - locale：`Loc_Get(key)` 线性查 `s_locKeys/Vals`；`Loc_Fmt(key, "name", val, …, NULL)` 复制到 8 个轮转 1024 字节缓冲并替换 `{token}`；`Loc_Get` 缺失时返回 key 本身便于发现漏配。
 
 ### 5.1 3D 模型资产导入接口（assets3d，v2.1 新增）
@@ -168,6 +179,8 @@ v2.1 追加回归（全部通过）：
 v2.2 追加回归（全部通过）：
 - `GROUND TEST`：`props=45 round=21 hovered=0 worstGap=0.0000`。遍历全部道具，用 `World_PropVisualYRange`（与 `World_DrawProps` 同一套网格包围盒 + 平移量）核对实际绘制底面 == `p->pos.y`、顶面 == `pos.y + size.y`；`round=21` 即 5 个油桶 + 8 个火盆底座 + 8 个火盆碗。修复前 `worstGap=0.627`（最高火盆底座 1.254 m 的半个身高）。
 - `PORTAL TEST`：`fixed=1 yawA=0.000 yawB=0.000 yawDeg=0.0 bannerStillBillboard=1 pos=(44.00,2.83,2.21) wallZ=2.20`。从两个相隔很远的相机位置调用绘制用的 `Render_LandmarkYawRad`：传送门朝向必须相同且等于 `yawDeg`，旗帜（billboard）必须随相机改变。
+v2.3 追加回归（全部通过）：
+- `FEEL TEST`：`walk=4.80 sprint=7.60 crouch=2.80 jump=6.20 | damage pistol/smg/shotgun=32.0/18.0/16.0x8 | shotShake pistol=0.40 smg=0.44(steady 0.89) shotgun=1.35 | kickDeg=1.16/1.28/3.95 | order=1 aimPure=1 tuned=1`。真实调用 `Player_TestFire` 三把武器各一枪；`kickDeg` 是 12 个时间采样点里 `Player_GetCamera` 相对 `Player_GetAimCamera` 的最大偏转角（度），证明三把武器的画面都在抖、顺序为霰弹 > 冲锋枪 > 手枪；`aimPure=1` 证明瞄准相机在 `fireShake` 清零前后完全一致。`tuned=1` 汇总速度 / 伤害 / 抖动顺序 / 画面偏转 / 弹道纯净五项断言。
 
 ## 7. 本次 v2 的关键坑（后人勿踩）
 
@@ -191,6 +204,8 @@ v2.2 追加回归（全部通过）：
 18. **`GenMeshCylinder` 的底面在 y=0，不是居中**（`GenMeshCube` 才居中）。不要给所有道具统一按 `pos.y + size.y*0.5` 平移：v2.1 的油桶 / 火盆因此整体悬空半个身高（`0.5*size.y`），火苗贴图的暗红底部从下方露出像“红条”。道具绘制一律走 `EnsurePropMeshes` + `PropMeshYOffset`（按 `GetMeshBoundingBox` 的 `min.y` 求平移），不要手写 pivot 常量。
 19. 传送门是墙上的拱门，不是 billboard：不要用 `DrawBillboardCut`。应使用 `DrawSpriteQuad` + `Render_LandmarkYawRad`（portal 返回 `landmarks[].yawDeg`，banner 返回面向相机的 yaw）。`landmarks[]` 的 `yawDeg` 语义：法线 = `(sin(yaw), 0, cos(yaw))`，0 = +Z、90 = +X、180 = -Z、-90 = -X；只有正面可见。锚点贴墙外 0.01 m（圣所北墙 z=2.20 → 2.21），`trigger` 不动。
 20. 在 `autoshot.c` 里用 `ShotPlace` 排新镜头前先算朝向：相机前向 = `(sin(yaw), 0, -cos(yaw))`（`Player_GetCamera` 的 target 也是 `pos + (sin(yaw), sin(pitch), -cos(yaw))*`）。v2.2 排 `shot_17` / `shot_18` 时曾把 yaw 符号写反，结果镜头对着墙角和一只巨近的火盆。
+21. **开火抖动不能加进瞄准相机**：`FireWeapon` 用相机位置 / 朝向算枪口与弹道。v2.3 把相机拆成 `Player_GetCamera()`（展示，含 `fireShake`）与 `Player_GetAimCamera()`（瞄准，不含）；如果以后有人把 `FireWeapon` 改回 `Player_GetCamera()`，冲锋枪连发会被画面抖动随机带偏弹道，`FEEL TEST` 的 `aimPure` 会变 0。`fx.c` 的粒子朝向仍用 `Player_GetCamera()`。
+22. 开火抖动的观看强度不只看 `weapons.json → shake` 单发值：它是累加型状态（`fireShake += shake`，`exp(-8dt)` 衰减），冲锋枪 0.085 s 连发会叠到稳态 `a/(1-exp(-8*fireDelay)) ≈ 0.89`。调参时别把冲锋枪的 `shake` 直接跟霰弹单发值比大小；`FEEL TEST` 同时检查了单发值和稳态值（`steady`）。另外 `raylib TraceLog` 单行上限约 255 字符，自动测试日志必须写紧凑，否则 `tuned=1` 会被截掉。
 
 ## 8. 已知限制 / 可继续做的方向
 
@@ -202,3 +217,4 @@ v2.2 追加回归（全部通过）：
 - **UI 布局**：坐标 / 配色仍是 `render.c` / `game.c` 的引擎绘制代码，文案已经全部在 locale；若要做完全可换皮 UI，应把布局 / 配色也做成主题 JSON。
 - `README` 的截图展示图来自当前 autoshot 输出副本；改动画面后重新挑选覆盖 `docs/screenshots/`。
 - **场景装饰仍是混合方案**：旗帜 / 壁挂火把托架 / 火焰 / 敌人 / 拾取物是 billboard 精灵（始终面向相机），只有传送门是固定朝向面片；如果以后要把壁挂火盆、标牌等也做成“贴墙不转”的对象，按 `kind` 选 `Render_LandmarkYawRad` 的固定朝向分支即可。道具外观仍是内置方块 / 圆柱（或 `assets3d` 导入模型），没有任意形状的静态道具网格。
+- **手感没有难度档位**：v2.3 的速度 / 伤害 / 开火抖动都是单一数值（`rules.json → movement{}` 与 `weapons.json → shake / damage`），没有“简单 / 普通 / 困难”预设，也没有可调灵敏度设置；想换手感直接改这两个 JSON。开火抖动是程序化正弦叠加而非贴图 / 相机动画曲线，没有做可访问性开关（如“减少镜头晃动”）。

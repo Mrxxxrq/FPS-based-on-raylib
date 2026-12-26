@@ -94,6 +94,15 @@ resources/game.json                 入口清单
 ![圣所传送门（v2.2：固定在北墙上的拱门，从侧面看有真实透视收缩，不再追着相机转）](docs/screenshots/portal_fixed.png)
 ![大厅西北角油桶与火盆（v2.2：圆柱道具贴地、接触阴影对齐；火苗从碗口升起）](docs/screenshots/barrel.png)
 
+## v2.3：更快的移动、更高的伤害 & 分武器开火画面抖动
+
+反馈是“角色走得太慢，没有 Doom 的爽感；伤害低；开枪要有画面抖动，霰弹 > 冲锋枪 > 手枪”。这一轮只动手感，不动地图 / 敌人 / 掉落；数值全部在内容包里：
+
+- **移动（`rules.json → movement{}`，v2.3 起数据驱动，原先硬编码在 `player.c`）**：水平（X/Z）步行 **3.5 → 4.8 m/s**、冲刺 **5.6 → 7.6 m/s**、蹲行 **2.1 → 2.8 m/s**；竖直（Y）起跳初速度 **5.3 → 6.2 m/s**（跳跃高度约 0.94 → 1.28 m）；地面加速 16 → 18、空中加速 4.5 → 6.0（起步、停步、空中转向更跟手）；重力保持 15.0。脚步节拍改为以 `walkSpeed` 为基准，走快了脚步声不会成倍抽风；冲刺**仍然**会惊动 6.5 m 内的敌人，蹲行仍是静步。
+- **武器伤害上调（单颗弹丸）**：手枪 **22 → 32**、冲锋枪 **13 → 18**、霰弹 **11 → 16**（8 颗弹丸满命中 88 → 128，仍按距离衰减到 40%）。按躯干伤害粗算：守卫 48 HP 手枪 3 枪 → 2 枪（爆头仍 1 枪）、冲锋枪 4 → 3 枪；精锐 84 HP 手枪 4 → 3 枪；审判官 380 HP 手枪 18 → 12 枪。打木箱 / 油桶 / 长椅也同步变快。
+- **开火画面抖动（v2.3 新增开火专用层）**：`Player.fireShake` 每枪注入 `weapons.json → shake`，以 `exp(-8·dt)` 快速衰减，与受伤 / 击杀 / 铁闸的通用 `shake` 分开累计、互不覆盖。展示相机 `Player_GetCamera` 把它映射成三轴高频转动（yaw 0.055 / pitch 0.045 / roll 0.020 rad 每单位）+ 相机 X/Y 小幅位移（0.010 / 0.014 m 每单位）；瞄准射线改用 `Player_GetAimCamera`（不含开火抖动），所以**画面在震、弹道不随机**。调参：手枪 **0.40**、冲锋枪 **0.44**、霰弹 **1.35**（原先 0.34 / 0.12 / 1.15，且混在通用抖动里），配合 8/s 的指数衰减：单发峰值镜头偏转约 **1.16° / 1.28° / 3.95°**；冲锋枪以 0.085 s 间隔连发时冲量叠到稳态约 **0.89**（持续约 2.6° 峰值的高频晃动）。因此实际抖动强度 **霰弹 > 冲锋枪（持续连发）> 手枪**。想更猛 / 更克制直接改 `weapons.json` 的 `shake` 或 `rules.json → movement{}`，无需重编译。
+- **回归**：`FEEL TEST: walk=4.80 sprint=7.60 crouch=2.80 jump=6.20 | damage pistol/smg/shotgun=32.0/18.0/16.0x8 | shotShake pistol=0.40 smg=0.44(steady 0.89) shotgun=1.35 | kickDeg=1.16/1.28/3.95 | order=1 aimPure=1 tuned=1`。测试通过真实 `Player_TestFire → FireWeapon` 开三枪读回 `fireShake`，并分别比较展示相机与瞄准相机：三把武器的画面都有抖动、且瞄准相机完全不受开火抖动影响、抖动顺序正确。
+
 ## 玩法一览
 
 - **目标**：夜闯黑曜堡。从黑曜前庭沿走廊推开木门进入圆厅，在军械库、沉钟礼拜堂、大厅高台各取得一枚 **黑曜圣印**，再到大厅北侧沿石阶而上、在石阶顶按 `E` 升起铁闸，穿过铁闸踏上高台踏入「黑曜圣所」的传送门即通关。HUD 底部目标条随进度提示下一步。
@@ -170,9 +179,10 @@ LEDGE TEST: offBenchX=16.70 keptY=0.86 floorBelow=0.00 movedAll=1 wouldFall=1
 ASSET3D TEST: registered=0 rootOk=1 extRejected=1 traversalRejected=1 absoluteRejected=1 missingRejected=1 unknownRejected=1 formats=glb, gltf, obj, iqm, m3d, vox
 GROUND TEST: props=45 round=21 hovered=0 worstGap=0.0000
 PORTAL TEST: fixed=1 yawA=0.000 yawB=0.000 yawDeg=0.0 bannerStillBillboard=1 pos=(44.00,2.83,2.21) wallZ=2.20
+FEEL TEST: walk=4.80 sprint=7.60 crouch=2.80 jump=6.20 | damage pistol/smg/shotgun=32.0/18.0/16.0x8 | shotShake pistol=0.40 smg=0.44(steady 0.89) shotgun=1.35 | kickDeg=1.16/1.28/3.95 | order=1 aimPure=1 tuned=1
 ```
 
-`HEIGHT TEST` 用 `World_MoveActor` 把探针从大厅沿楼梯走到坡面中段，验证地面高度连续上升到 2.04 m、坡面无阻挡、圣所平台顶面 2.80 m、BOSS 出生在平台上。`STEP TEST dais / stairs full` 改用玩家真实的 `World_TryStepMove` 全程直上直下（不跳）——矮台上下各 80 步、石阶到高台往返 260 步全部成功且终点高度正确。`PROP TEST / LEDGE TEST` 验证实心道具顶部可站立、火盆挡人挡子弹、走出工作台边缘不会被卡住而会下落。`ASSET3D TEST` 验证模型注册表为空、资源根正确、路径校验拒绝扩展名 / 越界 / 绝对路径 / 缺失文件；接口加载链路另用临时 OBJ 做过一次冒烟（日志 `Assets3D: loaded 'selftest' meshes=1 materials=1 triangles=12`），测试后已删除，仓库不附带模型。`GROUND TEST` 遍历全部 45 个道具，用与绘制时相同的网格包围盒核对“实际绘制底面 == 逻辑脚底 `pos.y`”（21 个圆柱道具在内，悬空数为 0）；`PORTAL TEST` 从两个相隔很远的相机位置询问传送门的绘制朝向，必须保持相同且等于 `yawDeg`，同时确认旗帜仍然是朝向相机的 billboard。
+`HEIGHT TEST` 用 `World_MoveActor` 把探针从大厅沿楼梯走到坡面中段，验证地面高度连续上升到 2.04 m、坡面无阻挡、圣所平台顶面 2.80 m、BOSS 出生在平台上。`STEP TEST dais / stairs full` 改用玩家真实的 `World_TryStepMove` 全程直上直下（不跳）——矮台上下各 80 步、石阶到高台往返 260 步全部成功且终点高度正确。`PROP TEST / LEDGE TEST` 验证实心道具顶部可站立、火盆挡人挡子弹、走出工作台边缘不会被卡住而会下落。`ASSET3D TEST` 验证模型注册表为空、资源根正确、路径校验拒绝扩展名 / 越界 / 绝对路径 / 缺失文件；接口加载链路另用临时 OBJ 做过一次冒烟（日志 `Assets3D: loaded 'selftest' meshes=1 materials=1 triangles=12`），测试后已删除，仓库不附带模型。`GROUND TEST` 遍历全部 45 个道具，用与绘制时相同的网格包围盒核对“实际绘制底面 == 逻辑脚底 `pos.y`”（21 个圆柱道具在内，悬空数为 0）；`PORTAL TEST` 从两个相隔很远的相机位置询问传送门的绘制朝向，必须保持相同且等于 `yawDeg`，同时确认旗帜仍然是朝向相机的 billboard。`FEEL TEST` 检查 rules.json 的移动速度 / 起跳速度确实比上一版高、三把武器伤害确实上调、开火抖动冲量 `霰弹 > 冲锋枪 > 手枪` 且冲锋枪连发稳态值介于两者之间；最后验证三把武器开火后展示相机都真的发生偏转（`kickDeg`），而瞄准相机去掉开火抖动前后完全一致（`aimPure=1`）。
 
 ## 目录结构
 

@@ -5,6 +5,16 @@
   "startHealth": 100.0,
   "startArmor": 0.0,
   "startPitchRad": -0.03,
+  "movement": {
+    "comment": "v2.3 移动手感：X/Z 为水平速度（m/s），Y 相关为起跳速度与重力。walk/sprint/crouch 为 4.8/7.6/2.8（原 3.5/5.6/2.1）；jumpVelocity 6.2（原 5.3）。",
+    "walkSpeed": 4.8,
+    "sprintSpeed": 7.6,
+    "crouchSpeed": 2.8,
+    "jumpVelocity": 6.2,
+    "gravity": 15.0,
+    "groundAccel": 18.0,
+    "airAccel": 6.0
+  },
   "relicName": "黑曜圣印",
   "relicShort": "圣印",
   "relicRequired": 3,
