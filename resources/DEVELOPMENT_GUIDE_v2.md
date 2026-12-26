@@ -28,7 +28,7 @@
 | `game.c` | 状态机、输入、菜单 / 覆盖层（文案经 `Loc_Get`）、目标条委托 `Content_ObjectiveText`、统计、`World_UpdateDoors(dt)` 每帧推进 | `g_game` |
 | `dev.c` | 开发者面板（选项文案来自 locale；武器循环按 `g_weaponCount`；补满用 `g_rules.maxHealth/maxArmor`） | `g_dev`、`g_devUI` |
 | `hud.c` | 字体辅助 | — |
-| `autoshot.c` | 仅 `-DAUTOSHOT`：15 张截图 + 交互断言（4 扇门）+ 高度回归 | — |
+| `autoshot.c` | 仅 `-DAUTOSHOT`：18 张截图 + 交互断言（4 扇门）+ 高度 / 碰撞 / 资产接口 / 绘制回归（GROUND、PORTAL 等） | — |
 | `qa_*.c` | 空占位，保持预生成 FPS.make 的对象列表可构建 | — |
 
 `content.c` 与 `json.c` 是新文件；`FPS.make` 已手工加入 `content.o` / `json.o` 的规则。`build/premake5.lua` 使用通配符，premake 重新生成时会自动包含。
@@ -104,7 +104,7 @@ Render_Frame()                        [render.c]
 - `Builder`：`WorldVertex { pos, normal, uv, tangent }`；`BuilderQuad` 写入两个三角形并按 `e1=p1-p0`、`cross(n,T)·e2` 计算切线 `w`；`BuilderBox` 写 6 个面（顺序保证正面朝外 CCW）；`BuilderStairs` 把楼梯拆成 `steps` 个实心踏步盒；`BuilderToMesh` 上传 `vertices/normals/texcoords/tangents`（**无 indices**）到 GPU。
 - UV：`uvFit` 材质每个面 0..1（彩窗 / 门 / 叶）；其余用世界投影（地面/顶：x,z；±Z 墙：x,-y；±X 墙：z,-y）并除以 `uvMeters`，世界坐标连续 → 相邻盒体纹理无缝。
 - 材质 GPU 资源在 `BuildWorldGpu()` 建立：`InitMaterialGpu(i)` 为每材质创建 world 与 prop 两个 `Material`（默认材质改 `g_worldShader` / `g_propShader`；diffuse = `g_texWorld[tex]`；normal = `g_texNormal[tex]`）。`FreeWorldGpu` 只 `UnloadMesh` 并 `free(material.maps)`，**不能调用 `UnloadMaterial`**（会误卸 assets 拥有的贴图）。
-- 动态门网格在 `BuildDoorMeshes` 建立；道具绘制共享懒加载的 `s_cubeMesh` / `s_barrelMesh`（`GenMeshCube` / `GenMeshCylinder`；注意当前 raylib 的 GenMesh 已自动上传，不能再调 `UploadMesh`）。
+- 动态门网格在 `BuildDoorMeshes` 建立；道具绘制共享懒加载的 `s_cubeMesh` / `s_barrelMesh`（`GenMeshCube` / `GenMeshCylinder`；注意当前 raylib 的 GenMesh 已自动上传，不能再调 `UploadMesh`）。两个基本体的 pivot **不一致**：立方体居中（局部 y ∈ [-0.5, 0.5]），圆柱底面在 y=0（局部 y ∈ [0, 1]）。`EnsurePropMeshes` 用 `GetMeshBoundingBox` 记录真实包围盒，`PropMeshYOffset` 返回 `-min.y * size.y`，`World_DrawProps` 用 `ty = p->pos.y + PropMeshYOffset(...)` 平移，保证网格最低点永远落在逻辑底面 `pos.y` 上。`World_PropVisualYRange` 暴露这套结果给回归测试。
 
 ### 4.6 实时着色器与 uniform
 - 公共 uniform（`world.fs` 与 `prop.fs` 同名）：`tint(vec4)`、`matParams(vec4: roughness, metalness, normalStrength, emissive)`、`fogColor/fogStart/fogEnd/fogDensity`、`ambientSky/ambientGround`、`keyDir/keyColor`、`cameraPos`、`exposure`、`lightCount(int)`、`lightPosRadius[64](vec4)`、`lightColor[64](vec4)`。
@@ -115,6 +115,12 @@ Render_Frame()                        [render.c]
 - `prop.vs`：`fragWorldPos=matModel*pos`、`fragWorldNormal=normalize(mat3(matNormal)*normal)`、`fragLocalPos/Normal` 传片段；model / normal matrix 由 `DrawMesh` 按 `matModel` / `matNormal` 自动上传。
 - `assets.c MakeNormalMap(path)`：载入漫反射 `Image` → 灰度 → 环绕边界 3×3 高斯模糊 → 中心差分 `dx,dy` → `normal=normalize(-dx*5, -dy*5, 1)` → 编码 RGB → `LoadTextureFromImage + GenTextureMipmaps + BILINEAR + REPEAT`。`g_texNormal[TEX_COUNT]` 与 `g_texWorld[]` 一同加载 / 卸载。
 - `shadow.vs/fs`：XZ 平面单位 quad（顶点 ±1，UV 0..1），`finalColor=vec4(0,0,0, smoothstep radial * strength)`；`World_DrawGroundShadows` 用 `BeginBlendMode(BLEND_ALPHA)` + `rlDisableDepthMask()` 绘制，结束后恢复 `rlEnableDepthMask()` + `EndBlendMode()`。只为贴地（`GroundY` ≈ 自身底部）的实心 / 火盆座道具与存活敌人绘制。
+
+### 4.7 场景精灵：billboard 与固定朝向面片（v2.2）
+
+- 共享 `g_quadMesh` 是 XY 平面、底边中心在原点的单位四边形（正面朝 +Z）。`DrawSpriteQuad(tex, uv, pos, w, h, tint, cut, yawRad)` 是底层绘制：`Scale(w,h,1) × RotateY(yawRad) × Translate(pos)`，`yawRad` 直接决定四边形朝向，**与相机无关**。`DrawBillboardCut` 只是把 `yawRad` 设为 `atan2(cam.x-pos.x, cam.z-pos.z)` 的薄包装（敌人 / 拾取物 / 火把 / 旗帜 / 火焰继续用它）。
+- `DrawLevelSprites` 里地标分两种：`kind=banner` → `DrawBillboardCut`（始终面向相机）；`kind=portal` → `DrawSpriteQuad(..., Render_LandmarkYawRad(l, cam))`。`Render_LandmarkYawRad` 对 portal 返回关卡数据 `landmarks[].yawDeg * DEG2RAD`（0 = 面向 +Z），对 banner 返回 billboard yaw；绘制与 `PORTAL TEST` 共用它。圣所传送门锚点 `(44.00, 2.83, 2.21)`，北墙内表面 z=2.20，即贴墙外 1 cm；`trigger` 仍在 `(44, 2.8, 4.29)`、半径 1.05，与面片位置解耦。
+- 火盆火焰仍是 billboard：锚点 `pos.y + 1.15*scale`，`fy = lightY - fh*0.55` 把底边压进碗口以下，这样火焰底部（暗红尾焰）被石碗挡住，只露出碗口以上的火苗。v2.2 之前碗和底座被画高半个身高，尾焰就从下方露出来成了“红条”；碗 / 底座落地后自然消失，无需改火焰参数。
 
 ## 5. 内容层关键实现
 
@@ -150,7 +156,7 @@ python tools/import_castle_v1.py           # 仅迁移溯源：从 tools/legacy/
 
 `tools/run_autoshot.ps1` 直接调用 `gcc -O2 -std=c17 -DAUTOSHOT -DPLATFORM_DESKTOP -DGRAPHICS_API_OPENGL_33 -D_WIN32 -Isrc -Ibuild/external/raylib-master/src src/*.c bin/Release/raylib.lib -lwinmm -lgdi32 -lopengl32 -o bin/Release/FPS_autoshot.exe`。它依赖已构建好的 `bin/Release/raylib.lib`。
 
-自动截图节点（16 张）：01 标题 / 02 出生 / 03 大厅战斗（矮台）/ 04 大厅侧视 / 05 霰弹枪火光 / 06 军械库 / 07 礼拜堂 / 08 圣所石阶（玩家站在阶底，HUD 显示「圣所石阶」）/ 09 圣所高台（`ShotPlace` 自动落到 2.80 m，BOSS 在台上）/ 10 暂停 / 11 帮助 / 12 阵亡 / 13 胜利 / 14 木门交互提示 / 15 木门半开（推进 32 帧门动画）/ 16 大厅火盆近景（验证实心火盆落地、材质与阴影）。`shot_08` 前调用 `World_OpenDoor(World_FindDoor("gate"))` 并推进 150 帧升闸。
+自动截图节点（18 张）：01 标题 / 02 出生 / 03 大厅战斗（矮台）/ 04 大厅侧视 / 05 霰弹枪火光 / 06 军械库 / 07 礼拜堂 / 08 圣所石阶（玩家站在阶底，HUD 显示「圣所石阶」）/ 09 圣所高台（`ShotPlace` 自动落到 2.80 m，BOSS 在台上）/ 10 暂停 / 11 帮助 / 12 阵亡 / 13 胜利 / 14 木门交互提示 / 15 木门半开（推进 32 帧门动画）/ 16 大厅火盆近景（火盆落地、火苗从碗口升起；验证实心 + 材质与阴影）/ 17 圣所传送门 42° 偏心视角（固定墙挂面片，正脸不再追相机）/ 18 大厅西北角油桶近景（圆柱贴地、接触阴影对齐，背景还有落地火盆）。`shot_08` 前调用 `World_OpenDoor(World_FindDoor("gate"))` 并推进 150 帧升闸。`ShotPlace(cx, cz, yawDeg, pitchDeg)` 的相机前向是 `(sin(yaw), 0, -cos(yaw))`（yaw=0 朝北 / -Z，yaw 为正向右 / +X 转）。
 交互回归：front_door / armory_door / chapel_door / gate 的提示 kind 与 `World_DoorIsOpen` / `World_DoorIsClosed`；`World_MoveActor` 穿门测试；gate 用 `sigils=0`（kind 2 锁定、保持关闭）→ `sigils=3`（kind 3 可开）验证。
 `HEIGHT TEST`：探针从 `(42.9, 0, 25.6)` 向北走 62×0.1 m → 期望 `(42.90, 2.04, 19.40)`（坡面中段，`onRamp=1, rampFree=1`），平台 `World_GroundY(42.9, 14.08, 20)=2.80`，BOSS 在 2.8 m。
 v2.1 追加回归（全部通过）：
@@ -159,6 +165,9 @@ v2.1 追加回归（全部通过）：
 - `PROP TEST`：`benchFound=1 benchTop=0.86`（`StandY` 命中实心工作台顶面）；`brazierBlocks=1 brazierRay=1 brazierNotSteppable=1`（实心火盆挡人 / 挡子弹、不能一步迈上）。
 - `LEDGE TEST`：从 0.86m 工作台顶用 `World_TryStepMove` 走 24×0.1 m 离开（`movedAll=1`、`keptY=0.86`、`floorBelow=0.00`、`wouldFall=1`）。
 - `ASSET3D TEST`：`registered=0 rootOk=1 extRejected=1 traversalRejected=1 absoluteRejected=1 missingRejected=1 unknownRejected=1 formats=glb, gltf, obj, iqm, m3d, vox`。另用临时 `_selftest.obj`（12 三角形立方体）设 `preload:true` 实测加载成功（`meshes=1 materials=1 triangles=12 bounds=(-0.50..0.50, 0.00..1.00, -0.50..0.50)`），随后删除该模型并恢复空注册表。
+v2.2 追加回归（全部通过）：
+- `GROUND TEST`：`props=45 round=21 hovered=0 worstGap=0.0000`。遍历全部道具，用 `World_PropVisualYRange`（与 `World_DrawProps` 同一套网格包围盒 + 平移量）核对实际绘制底面 == `p->pos.y`、顶面 == `pos.y + size.y`；`round=21` 即 5 个油桶 + 8 个火盆底座 + 8 个火盆碗。修复前 `worstGap=0.627`（最高火盆底座 1.254 m 的半个身高）。
+- `PORTAL TEST`：`fixed=1 yawA=0.000 yawB=0.000 yawDeg=0.0 bannerStillBillboard=1 pos=(44.00,2.83,2.21) wallZ=2.20`。从两个相隔很远的相机位置调用绘制用的 `Render_LandmarkYawRad`：传送门朝向必须相同且等于 `yawDeg`，旗帜（billboard）必须随相机改变。
 
 ## 7. 本次 v2 的关键坑（后人勿踩）
 
@@ -173,12 +182,15 @@ v2.1 追加回归（全部通过）：
 9. 引擎里仍有 `g_rules.relicRequired` 与 `rules.json → objectives[ifRelicsAtLeast]` 两处 3；改遗物数量时两者都要改（内容一致性由内容作者负责）。
 10. 生成器 `tools/import_castle_v1.py` 会重新写出整个 `obsidian_keep.json`；迁移完成后请直接手改 JSON，不要再跑生成器（或先把手改同步进生成器）。旧 `resources/maps/castle.map` 已不再被代码读取，运行时不依赖它。
 11. `Font` 码点预算：`BuildGlyphList` 上限 1024（含 ASCII）。`tools/update_glyphs.py` 只扫描 C 字符串字面量与 JSON 值，当前约 380 个字形（281 个非 ASCII + ASCII 95 个）；**不要把 `comment` 字段 / 注释里的汉字也加进去**，旧做法在 v2 一度膨胀到 1053 导致 1021/1024 缺字警告。
-12. 本地测试截图里若出现旧 `shot_03_courtyard.png` 等名字，是历史残留（`screenshots/` 被 gitignore）；`tools/run_autoshot.ps1` 只覆盖当前 16 个文件名，必要时手动清理。
+12. 本地测试截图里若出现旧 `shot_03_courtyard.png` 等名字，是历史残留（`screenshots/` 被 gitignore）；`tools/run_autoshot.ps1` 只覆盖当前 18 个文件名，必要时手动清理。
 13. **脚底支撑必须用脚底圆（`World_StandY`），不要退回脚底点 `World_GroundY`**：点查询会导致“上台被侧面挡、下台被旧平台侧面挡、静止时被旁边平台弹起”等 v2.0 的老问题。`StandY` 的 radius 传 `碰撞半径+0.02`（支撑先于碰撞脱开）。`World_GroundY` 只用于找地面（出生 / 掉落 / 阴影）。
 14. `World_StandY` 会把**所有 collide 盒体顶面**当支撑（含天花板顶面），所以测试或逻辑里如果想查“所在楼层的支撑”，`maxY` 要传脚底 + 步高（或跳跃高度），不能随手传 5.0 这样的大值（会选到 4.95 的天花板顶面——`PROP TEST` 起初就踩了这个坑，改成 1.2 后得到正确 benchTop=0.86）。
 15. 道具 `tint` 规范是 0..1；`LoadPropTypes` / `LoadProps` 已夹取。想提亮材质请用 `materials{}.tint`（float 可 >1）或 `emissive`，不要给 `props.json` 的 tint 写 >1：v2.1 曾因 `unsigned char` 转换未夹取而把火盆渲染成亮蓝紫色。
 16. `Prop.type` 是 v2.1 才补上的运行时字段（原型下标）；新代码判断道具原型请使用它（或 `g_propTypes[p->type]`），不要按 material / size 猜种类。
 17. `assets3d` 的路径都是相对 resources 根；`LoadModel` 需要 GL 上下文，`Assets3D_LoadManifest` 只能在 `InitWindow` 之后（当前在 `Content_Load` 内，已满足）。`Assets3D_Unload` 必须在 `CloseWindow` 前调用（`Content_Unload` 链已做）。
+18. **`GenMeshCylinder` 的底面在 y=0，不是居中**（`GenMeshCube` 才居中）。不要给所有道具统一按 `pos.y + size.y*0.5` 平移：v2.1 的油桶 / 火盆因此整体悬空半个身高（`0.5*size.y`），火苗贴图的暗红底部从下方露出像“红条”。道具绘制一律走 `EnsurePropMeshes` + `PropMeshYOffset`（按 `GetMeshBoundingBox` 的 `min.y` 求平移），不要手写 pivot 常量。
+19. 传送门是墙上的拱门，不是 billboard：不要用 `DrawBillboardCut`。应使用 `DrawSpriteQuad` + `Render_LandmarkYawRad`（portal 返回 `landmarks[].yawDeg`，banner 返回面向相机的 yaw）。`landmarks[]` 的 `yawDeg` 语义：法线 = `(sin(yaw), 0, cos(yaw))`，0 = +Z、90 = +X、180 = -Z、-90 = -X；只有正面可见。锚点贴墙外 0.01 m（圣所北墙 z=2.20 → 2.21），`trigger` 不动。
+20. 在 `autoshot.c` 里用 `ShotPlace` 排新镜头前先算朝向：相机前向 = `(sin(yaw), 0, -cos(yaw))`（`Player_GetCamera` 的 target 也是 `pos + (sin(yaw), sin(pitch), -cos(yaw))*`）。v2.2 排 `shot_17` / `shot_18` 时曾把 yaw 符号写反，结果镜头对着墙角和一只巨近的火盆。
 
 ## 8. 已知限制 / 可继续做的方向
 
@@ -189,3 +201,4 @@ v2.1 追加回归（全部通过）：
 - **武器视图模型**：`viewProfile` 是三种内置档案；新武器可换数值 / 贴图 / 锚点 / 枪口 / 准星，但全新动作（如充能、双持）需要新的档案分支。
 - **UI 布局**：坐标 / 配色仍是 `render.c` / `game.c` 的引擎绘制代码，文案已经全部在 locale；若要做完全可换皮 UI，应把布局 / 配色也做成主题 JSON。
 - `README` 的截图展示图来自当前 autoshot 输出副本；改动画面后重新挑选覆盖 `docs/screenshots/`。
+- **场景装饰仍是混合方案**：旗帜 / 壁挂火把托架 / 火焰 / 敌人 / 拾取物是 billboard 精灵（始终面向相机），只有传送门是固定朝向面片；如果以后要把壁挂火盆、标牌等也做成“贴墙不转”的对象，按 `kind` 选 `Render_LandmarkYawRad` 的固定朝向分支即可。道具外观仍是内置方块 / 圆柱（或 `assets3d` 导入模型），没有任意形状的静态道具网格。

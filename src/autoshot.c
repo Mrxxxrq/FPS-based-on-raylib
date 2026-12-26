@@ -6,7 +6,9 @@
  *  仅在以 -DAUTOSHOT 编译时被 main() 调用（AutoShot_Run），不属于正式可执行文件。
  *  作用：不依赖人工操作，驱动游戏走一遍"标题 → 出生 → 大厅 → 军械库 → 礼拜堂 →
  *  石阶 → 圣所 → 暂停 / 帮助 / 阵亡 / 胜利"的固定路线，把每步画面保存为
- *  screenshots/shot_XX_*.png，同时用日志（INTERACT TEST）回归 4 个关键交互：
+ *  screenshots/shot_01..18_*.png，同时用日志回归 gameplay 与渲染断言
+ *  （INTERACT / HEIGHT / STEP / PROP / LEDGE / ASSET3D / GROUND / PORTAL TEST）。
+ *  其中 4 个关键交互：
  *    · 南木门：站在前庭走廊准星对准门格 (19,24)(20,24)，应出现"按 E 推开木门"，
  *      按 E 后两格打开且可穿过；
  *    · 军械库木门 (10,17)(10,18)；
@@ -382,6 +384,51 @@ void AutoShot_Run(void)
                  registered, (int)rootOk, (int)extRejected, (int)traversalRejected, (int)absoluteRejected,
                  (int)missingRejected, (int)unknownRejected, Assets3D_SupportedFormats());
     }
+    {
+        /* E) Visual grounding (v2.2): built-in primitives must be DRAWN with their lowest
+         * point on the logical base p->pos.y.  GenMeshCylinder rests on y=0 while GenMeshCube
+         * is centered; one shared "centered" pivot made every round prop (barrels, braziers)
+         * hover half a body height above its shadow.  World_PropVisualYRange uses the same
+         * mesh bounds as World_DrawProps, so this catches a wrong pivot assumption. */
+        int checked = 0, roundChecked = 0, hovered = 0;
+        float worstGap = 0.0f;
+        for (int i = 0; i < g_propCount; i++) {
+            const Prop *p = &g_props[i];
+            float lo = 0.0f, hi = 0.0f;
+            if (!World_PropVisualYRange(p, &lo, &hi)) continue;
+            checked++;
+            if (p->round) roundChecked++;
+            float gap = fabsf(lo - p->pos.y);
+            if (gap > worstGap) worstGap = gap;
+            if (gap > 0.002f || fabsf(hi - (p->pos.y + p->size.y)) > 0.002f) hovered++;
+        }
+        TraceLog(LOG_INFO, "GROUND TEST: props=%d round=%d hovered=%d worstGap=%.4f", checked, roundChecked, hovered, worstGap);
+    }
+    {
+        /* F) Portal facing (v2.2): the shrine portal must be a FIXED wall quad, not a
+         * camera-facing billboard.  Ask for its draw yaw from two camera positions far
+         * apart: the portal yaw must stay identical (and equal to landmarks[].yawDeg);
+         * a banner (still a billboard) must change with the camera.  Also confirm the quad
+         * is flush against the shrine north wall (inner face z = 2.2). */
+        const LandmarkDef *portal = NULL, *banner = NULL;
+        for (int i = 0; i < World_LandmarkCount(); i++) {
+            const LandmarkDef *l = World_LandmarkAt(i);
+            if (l->kind == LANDMARK_PORTAL && !portal) portal = l;
+            if (l->kind == LANDMARK_BANNER && !banner) banner = l;
+        }
+        if (portal) {
+            Vector3 camA = { 38.0f, 3.6f, 12.0f }, camB = { 50.0f, 3.6f, 9.0f };
+            float yawA = Render_LandmarkYawRad(portal, camA);
+            float yawB = Render_LandmarkYawRad(portal, camB);
+            bool fixed = fabsf(yawA - yawB) < 1e-5f && fabsf(yawA - portal->yawDeg * DEG2RAD) < 1e-5f;
+            bool bannerMoves = false;
+            if (banner) bannerMoves = fabsf(Render_LandmarkYawRad(banner, camA) - Render_LandmarkYawRad(banner, camB)) > 0.1f;
+            TraceLog(LOG_INFO, "PORTAL TEST: fixed=%d yawA=%.3f yawB=%.3f yawDeg=%.1f bannerStillBillboard=%d pos=(%.2f,%.2f,%.2f) wallZ=2.20",
+                     (int)fixed, yawA, yawB, portal->yawDeg, (int)bannerMoves, portal->pos.x, portal->pos.y, portal->pos.z);
+        } else {
+            TraceLog(LOG_WARNING, "PORTAL TEST: no portal landmark in level");
+        }
+    }
 
     /* 16 - close-up of a great-hall corner brazier: solid body, grounded and shadowed */
     for (int i = 0; i < MAX_ENEMIES; i++) g_enemies[i].active = false;   /* clean showcase frame */
@@ -389,4 +436,15 @@ void AutoShot_Run(void)
     g_player.hurtFlash = 0.0f; g_player.health = 100.0f;
     ShotPlace(19.2f, 21.25f, -95.0f, -6.0f);
     ShotRender(3, "shot_16_hall_brazier.png");
+
+    /* 17 - the shrine portal seen from 42 degrees off-axis: it is a FIXED quad flush on the
+     * north wall (z=2.21, yawDeg=0 → facing +Z), so it shows real perspective foreshortening
+     * instead of rotating to stare at the camera like a billboard. */
+    ShotPlace(40.4f / CELL, 6.2f / CELL, 42.0f, -6.0f);
+    ShotRender(3, "shot_17_portal_fixed.png");
+
+    /* 18 - a round prop close-up: the oil barrel in the great hall's north-west corner is a
+     * cylinder mesh, so its base must rest on the floor (it used to hover 0.5*height). */
+    ShotPlace(30.0f / CELL, 35.0f / CELL, 31.5f, -12.0f);
+    ShotRender(3, "shot_18_grounded_barrel.png");
 }

@@ -96,7 +96,7 @@ Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pi
   "zones": [ { "name": "古堡大厅", "min": [24.2,26.4], "max": [66.0,52.8] } ],
   "landmarks": [
     { "kind": "banner", "pos": [36.3,2.45,26.26], "size": [0.74,1.48] },
-    { "kind": "portal", "pos": [44,2.83,2.464], "size": [1.72,2.30],
+    { "kind": "portal", "pos": [44,2.83,2.21], "size": [1.72,2.30], "yawDeg": 0,
       "trigger": [44,2.8,4.29], "triggerRadius": 1.05 }
   ],
   "spawn": { "pos": [42.9,0,70.84], "yawDeg": 0 }
@@ -107,8 +107,10 @@ Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pi
 - `type=stairs`：`min.y` 为低端高度、`max.y` 为高端高度；`highSide` 指定高端在哪一侧。视觉按 `steps` 生成台阶盒体；碰撞 / 地面 / 射线对连续坡面求交——所以玩家 / 敌人上下楼是平滑的。
 - 门：`kind: wood` 生成两扇绕外门轴旋转的门板（`swing: 1/-1` 控制开向，门宽沿 X 或 Z 较长的轴自动判断）；`gate` 按 `rise` 上升。关闭的门参与碰撞 / 射线；`World_OpenDoor` 一开始就更新寻路（`navCells` 列出关闭时阻断的寻路格）。
 - 光源：`sconce` / `brazier` 额外生成精灵火焰（`g_torches`），光源中心 = `pos.y + 0.95*scale`（sconce）或 `+1.15*scale`（brazier）；`fill` 只有光没有精灵。
+- 地标 `landmarks[]`：`kind: banner` 是**面向相机**的 billboard 布片，不需要朝向字段；`kind: portal` 是**朝向固定**的墙挂拱门面片（不再随相机旋转），用 `yawDeg` 指定朝向（度；0 = 面向 +Z，90 = 面向 +X，180 = 面向 -Z，-90 = 面向 -X；即面片法线方向为 `(sin(yaw), 0, cos(yaw))`）。`pos` 是底边中心、`size` 是宽高（米）；`trigger` / `triggerRadius` 是胜利判定点与半径，和面片位置/朝向互相独立。贴在墙上时把面片放在墙面外约 0.01 m（圣所北墙内表面 z=2.2 → `z=2.21`），避免 z-fighting。想在另一面墙上开传送门：改 `pos` 并让 `yawDeg` 与墙面法线一致（面片只有正面可见）。
 - 材质 `texture` 填写 `assets.c worldPaths[]` 的贴图短名（`wall_stone`、`floor_flag`、…，见 `WorldTexId` 枚举顺序）；`uvFit:true` 时每个面把贴图 0..1 贴满（彩窗 / 门）；法线贴图由对应漫反射贴图的亮度场在启动时自动生成。
 - `props[]` 的 `type` 引用 `defs/props.json`；`pickups[].kind` 引用 `defs/pickups.json`；`enemies[].type` 引用 `defs/enemies.json`。三者都按 **id 字符串**，顺序无关。
+- **`props[].pos` 是“中心 XZ + 底面 Y”**：`pos.y` 就是道具脚底接触面的高度（站在矮台上就写台面高度、叠放就写下面箱子的顶面高度），不是几何中心。引擎会按原型的 `shape`（box / cylinder）自动选择基本体并处理各自的网格 pivot，把关卡里写的高度当作底面来画；你不需要为圆柱类道具（油桶 / 火盆）额外加半个身高。
 
 ## 4. 原型定义文件（defs/*.json）
 

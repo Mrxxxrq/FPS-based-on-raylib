@@ -320,6 +320,7 @@ typedef struct LandmarkDef {
     int kind;
     Vector3 pos;          /* 精灵底边锚点 */
     float w, h;           /* 尺寸（米） */
+    float yawDeg;         /* 朝向（度，仅 portal 使用）：0 = 固定面向 +Z，不再随相机旋转 */
     Vector3 trigger;      /* 传送门：胜利判定中心 */
     float triggerRadius;
 } LandmarkDef;
@@ -887,6 +888,9 @@ bool World_HasLOS(Vector3 a, Vector3 b);
 void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir);
 void World_PruneProps(float dt);
 void World_DrawProps(void);
+/* 内置基本体道具的「实际绘制」世界 Y 范围（网格包围盒 + 平移量），回归测试用：
+ * 圆柱 / 方块道具的最低点都必须等于逻辑脚底 p->pos.y。 */
+bool World_PropVisualYRange(const Prop *p, float *outMinY, float *outMaxY);
 
 /* ---- 渲染 ---- */
 void World_DrawBatches(void);             /* 静态世界（按材质分批的 Mesh） */
@@ -1030,6 +1034,9 @@ void Render_Shutdown(void);
 void Render_Frame(void);                                /* 绘制整帧：3D 世界 + 精灵 + 视图武器 → post 后处理 → HUD */
 /* 画一个朝向相机的 billboard（世界空间）：uv 为图集子矩形 (x,y,w,h)，tint 为颜色 */
 void Render_DrawBillboard(Texture2D tex, Vector4 uv, Vector3 pos, float w, float h, Color tint);
+/* 场景 landmark 本帧的绘制朝向（弧度）：portal 用数据里的固定 yawDeg（与相机无关，
+ * 0 = 面向 +Z）；banner 仍面向相机。绘制与回归测试共用，保证测的就是实际画法。 */
+float Render_LandmarkYawRad(const LandmarkDef *l, Vector3 camPos);
 void Render_DrawViewModelLayer(void);                   /* 低分辨率目标内绘制武器视图（渲染顺序需要可单独调用） */
 /* 9-slice 面板（四角/边保持，中心拉伸）与水平 3-slice（按钮 / 横幅）绘制 */
 void UI_DrawNineSlice(Texture2D tex, Rectangle dst, float srcMargin, float scale, Color tint);

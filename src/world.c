@@ -120,8 +120,10 @@ static bool s_navBlocked[MAP_W][MAP_H];
 
 static Mesh s_cubeMesh;
 static bool s_cubeInit = false;
+static BoundingBox s_cubeBounds;
 static Mesh s_barrelMesh;
 static bool s_barrelInit = false;
+static BoundingBox s_barrelBounds;
 
 /* names must follow WorldTexId order exactly (see assets.c worldPaths[]) */
 static const char *const s_texNames[TEX_COUNT] = {
@@ -1043,6 +1045,9 @@ static void LoadZonesAndLandmarks(const JsonValue *root)
         float sz[2] = { 1, 1 };
         Json_NumArray(Json_Get(o, "size"), sz, 2);
         l->w = sz[0]; l->h = sz[1];
+        /* Portal is a wall-mounted quad with a fixed facing (0 = facing +Z, the side the
+         * player approaches from); banners keep billboard-facing the camera. */
+        l->yawDeg = (float)Json_Num(Json_Get(o, "yawDeg"), 0.0);
         l->trigger = Vec3FromJson(Json_Get(o, "trigger"), l->pos);
         l->triggerRadius = (float)Json_Num(Json_Get(o, "triggerRadius"), 1.0);
     }
@@ -1559,16 +1564,61 @@ void World_DrawDoors(void)
     }
 }
 
-void World_DrawProps(void)
+/*
+ * EnsurePropMeshes —— 懒加载道具用的两个单位基本体：立方体（木箱 / 长椅 / 石台…）与
+ * 圆柱（油桶 / 火盆底座 / 火盆）。顺便记录网格的真实局部包围盒。
+ */
+static void EnsurePropMeshes(void)
 {
     if (!s_cubeInit) {
         s_cubeMesh = GenMeshCube(1.0f, 1.0f, 1.0f);
+        s_cubeBounds = GetMeshBoundingBox(s_cubeMesh);
         s_cubeInit = true;
     }
     if (!s_barrelInit) {
         s_barrelMesh = GenMeshCylinder(0.5f, 1.0f, 16);
+        s_barrelBounds = GetMeshBoundingBox(s_barrelMesh);
         s_barrelInit = true;
     }
+}
+
+/*
+ * PropMeshYOffset —— 单位道具网格按 size.y 缩放后，为让「网格最低点」正好等于
+ * Prop.pos.y（道具逻辑约定：pos.y 是底面高度）所需的 Y 平移量。
+ *
+ * 踩坑（v2.2）：raylib 的两个基本体 pivot 不一致——GenMeshCube 居中（局部 y ∈ [-0.5, 0.5]），
+ * 而 GenMeshCylinder 的底面就在 y=0（局部 y ∈ [0, 1]，并非居中）。之前所有道具统一按
+ * 「居中 + size.y*0.5」平移，结果圆柱类道具（油桶、火盆底座、火盆）整体悬空半个身高，
+ * 火苗的暗红色尾焰则从下面露出来，看起来像「火盆下面挂了红条」。
+ * 现在直接读取网格真实包围盒求 pivot，不再对任何网格的局部原点做假设。
+ */
+static float PropMeshYOffset(bool round, float sizeY)
+{
+    EnsurePropMeshes();
+    float minY = round ? s_barrelBounds.min.y : s_cubeBounds.min.y;
+    return -minY * sizeY;
+}
+
+/*
+ * World_PropVisualYRange —— 内置基本体道具「实际绘制出来的」世界 Y 范围（底面 / 顶面）。
+ * 与 World_DrawProps 共用同一套网格包围盒 + 平移量；回归测试用它确认视觉底面与逻辑
+ * 脚底 p->pos.y 一致（曾出现圆柱道具悬空 0.5*size.y）。导入模型的 prop 不走这套，
+ * 此处返回 false。p 为空也返回 false。
+ */
+bool World_PropVisualYRange(const Prop *p, float *outMinY, float *outMaxY)
+{
+    if (!p) return false;
+    EnsurePropMeshes();
+    const BoundingBox *bb = p->round ? &s_barrelBounds : &s_cubeBounds;
+    float ty = p->pos.y + PropMeshYOffset(p->round, p->size.y);
+    if (outMinY) *outMinY = ty + bb->min.y * p->size.y;
+    if (outMaxY) *outMaxY = ty + bb->max.y * p->size.y;
+    return true;
+}
+
+void World_DrawProps(void)
+{
+    EnsurePropMeshes();
     for (int i = 0; i < g_propCount; i++) {
         const Prop *p = &g_props[i];
         if (p->hp == 0.0f) continue;
@@ -1584,8 +1634,11 @@ void World_DrawProps(void)
         int matIdx = p->material;
         if (matIdx < 0 || matIdx >= s_materialCount) continue;
         float jit = p->shake > 0.0f ? sinf(p->shake * 160.0f) * p->shake * 0.12f : 0.0f;
+        /* The cylinder mesh rests on y=0 while the cube is centered: use the mesh's
+         * real bounds (see PropMeshYOffset) so the visual bottom always sits on pos.y. */
+        float ty = p->pos.y + PropMeshYOffset(p->round, p->size.y);
         Matrix mat = MatrixMultiply(MatrixScale(p->size.x, p->size.y, p->size.z),
-                                    MatrixTranslate(p->pos.x + jit, p->pos.y + p->size.y * 0.5f, p->pos.z - jit * 0.6f));
+                                    MatrixTranslate(p->pos.x + jit, ty, p->pos.z - jit * 0.6f));
         SetMaterialUniforms(g_propShader, matIdx, &p->tint);
         float psize[3] = { p->size.x, p->size.y, p->size.z };
         int locSize = ULoc(g_propShader, "propSize");

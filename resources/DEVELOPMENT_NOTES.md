@@ -44,7 +44,7 @@
 
 ## v2.1 修复轮（2026-12）：底层碰撞 / 台阶边缘 / 道具顶面 / 3D 资产导入接口
 
-> 当前最新。以下改动针对引擎底层通用机制，不是对某个场景资源的单独补丁。
+> （已被下面的 v2.2 接续，保留作历史记录。）以下改动针对引擎底层通用机制，不是对某个场景资源的单独补丁。
 
 ### 1. 台阶 / 矮台边缘卡顿（必须跳一下）—— 根因与修复
 
@@ -76,6 +76,34 @@
 - 接入点：`PropTypeDef` 增加 `modelId / modelIndex / modelYawDeg / modelScale`；`props.json` 原型写 `"model":"<id>"` 时 `World_DrawProps` 用 `Assets3D_DrawById` 替换内置方块 / 圆柱（失败回退），碰撞仍走已修复的通用道具三维碰撞 / 顶面支撑。
 - 验证：`ASSET3D TEST`（注册表 0、资源根正确、扩展名 / 目录穿越 / 绝对路径 / 缺失文件 / 未知 id 全部被拒）；临时写入 12 三角形 OBJ + `preload:true` 实测 `Assets3D: loaded 'selftest' meshes=1 materials=1 triangles=12 bounds=(-0.50..0.50, 0.00..1.00, -0.50..0.50)` 后删除，恢复空注册表。
 - 文档：`CONTENT_GUIDE.md` 新增 §7（接口 / 格式 / schema / 用法 / 边界）与 §8（碰撞支撑底层规则）；`DEVELOPMENT_GUIDE_v2.md`、`README.md` 同步。
+
+---
+
+## v2.2 修复轮（2026-12，当前最新）：火盆 / 油桶悬空 & 传送门固定朝向
+
+> 用户截图反馈：所有火盆、油桶都是浮空的（猜测是摆放 z 轴高度没注意），最后的圣所通关门不应该面朝玩家、要固定。两个问题都不在关卡摆放数据里。以下 `pos.y` 均指高度轴。
+
+### 1. 火盆 / 油桶悬空半个身高 —— 圆柱网格 pivot 用错（渲染层 bug）
+
+- **现象**：火盆的石头底座 / 火盆碗、大厅与军械库的黑色油桶都整体悬在地面之上；火盆正下方还露出一小条暗红色方块。
+- **不是摆放错**：`props[].pos` 的约定一直是「中心 XZ + 底面 Y」，45 个道具实例的 `pos.y` 逐一对过支撑面（地板 / 矮台 / 高台 / 台面）都是对的，碰撞、射线、站立面、接地阴影也都按这个底面工作，所以物理测试（STEP / PROP / LEDGE）此前一直全绿。红条也不是新道具，而是火盆火焰贴图最底部的暗红尾焰：火苗 billboard 的底边压进碗口下方，本来应被石碗挡住；底座被画高后尾焰就露在了下面。
+- **根因**：`World_DrawProps` 对所有基本体统一用 `MatrixTranslate(..., p->pos.y + p->size.y * 0.5f, ...)` 把网格「居中」。`GenMeshCube` 确实以原点为中心（局部 y ∈ [-0.5, 0.5]），但这份随附 raylib（6.5.0）的 `GenMeshCylinder` 由 `par_shapes` 的圆柱生成，**底面在 y=0、顶面在 y=height**（局部 y ∈ [0, 1]，并不居中，`capBottom` 也没有被下移）。于是所有 `round` 道具（`shape=cylinder`：5 个油桶、8 个火盆底座、8 个火盆碗，共 21 个）都被整体画高了 `0.5 × size.y`：油桶 +0.475 m，火盆底座最高 +0.627 m，火盆碗 +0.19 m。v2.1 §3 当年只修了碰撞 / 颜色 / 阴影，“浮空感”的真正原因没有找到，本条更正。
+- **修复**（`src/world.c`）：新增 `EnsurePropMeshes()` 懒加载 `s_cubeMesh` / `s_barrelMesh` 后用 `GetMeshBoundingBox` 记录各自真实局部包围盒；`PropMeshYOffset(round, sizeY)` 返回 `-min.y * sizeY`（立方体 -(-0.5)*h = +0.5h，圆柱 -0*h = 0）；`World_DrawProps` 改为 `ty = p->pos.y + PropMeshYOffset(p->round, p->size.y)`。不再对任何基本体的局部原点做假设。方块类道具平移量与原先相同（木箱 / 长椅 / 石台 / 石柱 / 祭坛 / 工作台视觉不变）；油桶 / 火盆整体落回地面，火焰 billboard 参数未改，尾焰自然被碗挡住，只露出碗口以上的火苗。
+- **防回归**：导出 `World_PropVisualYRange(p, &minY, &maxY)`（绘制用的同一套包围盒 + 平移），`autoshot.c` 新增 `GROUND TEST: props=45 round=21 hovered=0 worstGap=0.0000`：全部 45 个内置基本体道具「实际绘制底面 == pos.y、顶面 == pos.y + size.y」，修复前 `worstGap=0.627`。新增截图 `shot_16_hall_brazier.png`（火盆贴地、火苗从碗口升起，替代原先仍悬空的图）与 `shot_18_grounded_barrel.png`（大厅西北角油桶贴地 + 接触阴影 + 背景火盆）。
+
+### 2. 圣所传送门：从每帧转向相机的 billboard 改为固定墙挂面片
+
+- **根因**：`render.c → DrawLevelSprites` 对 `landmarks[]` 的 portal 调用 `DrawBillboardCut`，该函数每帧用 `atan2(cam.x-pos.x, cam.z-pos.z)` 让四边形绕 Y 轴转向相机——传送门是一幅贴图，于是永远“正脸”对着玩家，侧着走也不会出现透视收缩。
+- **修复**：把 `DrawBillboardCut` 拆成底层 `DrawSpriteQuad(..., yawRad)`（`yawRad` 直接决定朝向，与相机无关）+ billboard 薄包装；新增 `Render_LandmarkYawRad(l, camPos)`：portal 返回关卡数据 `landmarks[].yawDeg`（度→弧度，0 = 面向 +Z），banner 仍返回面向相机的 yaw。portal 的两层贴图（主体 + 加色辉光）都改用 `DrawSpriteQuad`，保留尺寸脉动 / 颜色脉动。`LandmarkDef` 新增 `yawDeg` 字段，`LoadZonesAndLandmarks` 读取 JSON 的 `"yawDeg"`（缺省 0）。
+- **贴到墙上**：portal 锚点 z 从 `2.464` 改为 `2.21`（圣所北墙 brush 内表面 z=2.20 + 1 cm，避免 z-fighting）；`trigger` 胜利判定 `(44.0, 2.8, 4.29)` / 半径 1.05 与 y 坐标 `2.83` 均不变。旗帜（banner）仍是 billboard，壁挂火把托架 / 敌人 / 拾取物 / 火焰不变。
+- **数据同步**：`resources/levels/obsidian_keep.json` 与生成器 `tools/import_castle_v1.py` 同步改（portal 增加 `"yawDeg": 0.0`、z 改 2.21），重跑生成器不会丢；重新生成后核对 JSON diff 只有这两处。
+- **防回归**：`PORTAL TEST: fixed=1 yawA=0.000 yawB=0.000 yawDeg=0.0 bannerStillBillboard=1 pos=(44.00,2.83,2.21) wallZ=2.20`——从两个相隔很远的相机位置调用绘制用的 `Render_LandmarkYawRad`，portal 的朝向必须相同且等于 `yawDeg`，banner 必须随相机改变。新增截图 `shot_17_portal_fixed.png`（站在圣所内偏离中轴 42° 看传送门：拱门贴墙、有真实透视收缩）。
+
+### 3. 回归与文档
+
+- `tools/run_autoshot.ps1`：compile_exit=0、run_exit=0；日志无 WARNING / ERROR；旧断言（INTERACT / HEIGHT / STEP / PROP / LEDGE / ASSET3D）全部保持通过，新增 GROUND / PORTAL 全部通过。截图节点从 16 张增加到 18 张。
+- `README.md` 新增 v2.2 段（含 `docs/screenshots/portal_fixed.png`、`barrel.png`）并刷新 hall / chapel / shrine / stairs / brazier 展示图；`DEVELOPMENT_GUIDE_v2.md` 增 §4.7 场景精灵，补踩坑 18–20 与 v2.2 回归说明；`CONTENT_GUIDE.md` 写明 `landmarks[].yawDeg` 语义与「`props[].pos.y` 是底面高度，圆柱 pivot 由引擎处理」。
+- 未新增贴图 / 模型 / 依赖；未改 `props[]` 数据。
 
 ---
 

@@ -28,7 +28,7 @@
 - `lights[]`：`style: sconce | brazier | fill` + `pos/color/radius/intensity/scale/flicker`（sconce / brazier 的 `pos` 是托架或火盆底端锚点，光源中心由引擎按 `scale` 推导）。
 - `materials{}`：贴图 + `roughness / metalness / normalStrength / uvMeters / emissive / tint / uvFit`。
 - `props[] / pickups[] / enemies[]`：只写 `type/kind` + 世界坐标 + 可选 `size`（参考内容包里的原型）。
-- `zones[]`：HUD 区域名；`landmarks[]`：旗帜与传送门（含胜利触发点与半径）；`atmosphere{}`：环境光、冷色主光、雾、曝光。
+- `zones[]`：HUD 区域名；`landmarks[]`：旗帜（billboard）与传送门（固定朝向墙挂面片，`yawDeg` 指定朝向，含胜利触发点与半径）；`atmosphere{}`：环境光、冷色主光、雾、曝光。
 - `spawn{}`：玩家出生点与朝向。
 
 详见 [resources/CONTENT_GUIDE.md](resources/CONTENT_GUIDE.md)。旧字符地图与迁移脚本保留在 `tools/legacy/`，`python tools/import_castle_v1.py` 可重现初版迁移（之后 JSON 是唯一数据源，请直接改 JSON）。
@@ -79,10 +79,20 @@ resources/game.json                 入口清单
   - 下矮台 / 台阶：脚底圆完全离开平台前一直保持平台高度，不会被平台侧面挡住；
   - 走下较高的道具（木箱 / 长椅）时不被边缘卡住，而是水平移出、保持高度并由重力接管下落（`LEDGE TEST: movedAll=1 wouldFall=1`）。
 - **跳跃 / 道具碰撞**：`World_StandY` 把实心道具顶部纳入落脚面 → 跳上军械库工作台（`benchTop=0.86`）等实心道具能正常站住，不再沉入模型内部；`World_CeilingHit` 补上头部上升时的底面（顶头）碰撞。实心道具 / 盒体 / 门的侧面、顶面、底面现在使用同一套通用查询。
-- **火盆不再是可穿过的布景**：`brazier_base` 原型改为 solid，碰撞体延伸到火盆碗口（约 1.25 m），可挡人、挡子弹、进入寻路；新增暖色 `brazier_stone` 材质并修正了 `tint > 1` 写入 `unsigned char` 时溢出成蓝色的底层颜色 bug，火盆现在有接地阴影、不再看起来悬空。壁挂火把仍是装饰性的贴墙精灵（不参与碰撞）。
+- **火盆不再是可穿过的布景**：`brazier_base` 原型改为 solid，碰撞体延伸到火盆碗口（约 1.25 m），可挡人、挡子弹、进入寻路；新增暖色 `brazier_stone` 材质并修正了 `tint > 1` 写入 `unsigned char` 时溢出成蓝色的底层颜色 bug，火盆现在有接地阴影。**注意：v2.1 时火盆 / 油桶的“悬空”尚未修好——那是圆柱网格 pivot 用错导致的渲染问题，见下面的 v2.2。** 壁挂火把仍是装饰性的贴墙精灵（不参与碰撞）。
 - **3D 模型资产导入接口（已就绪，当前未导入任何模型）**：新增 [src/assets3d.h](src/assets3d.h) / [src/assets3d.c](src/assets3d.c) 与 [resources/defs/models.json](resources/defs/models.json)。基于 `resource_dir.h` 的 `resources/` 根目录约定做路径归一化与安全校验（拒绝绝对路径、盘符、`..`、不支持扩展名、缺失文件），支持 raylib 6.5 可读的 **`.glb / .gltf / .obj / .iqm / .m3d / .vox`**（推荐自包含贴图的 `.glb`；FBX / DAE / STL 先转换）。`Assets3D_LoadManifest / ValidatePath / Load / Draw` 负责注册表、懒加载、包围盒与绘制；在 `props.json` 给原型写 `"model": "<id>"` 即可用导入模型替换道具外观，碰撞仍由通用道具 `solid/shape/size` 负责（失败自动回退到内置方块 / 圆柱）。接口边界见 [CONTENT_GUIDE.md](resources/CONTENT_GUIDE.md)：导入模型暂由 raylib 自带材质绘制，接入世界实时光照与网格级碰撞是导入真实素材时的下一步。
 
 ![大厅火盆近景（v2.1：实心石材火盆落地、带接地阴影，可挡人挡子弹）](docs/screenshots/brazier.png)
+
+## v2.2：悬空道具修复 & 圣所传送门改为固定朝向
+
+截图反馈：所有火盆、油桶都是“浮空”的，最后的通关门永远正脸对着玩家。两个根因都不在地图摆放数据里，而在渲染层：
+
+- **圆柱道具悬空半个身高（网格 pivot 的锅，不是摆放高度错了）**：道具逻辑一直规定 `props[].pos.y` 是**底面高度**（碰撞、射线、站立面、接地阴影都用它）。但 `World_DrawProps` 之前对所有基本体统一用 `pos.y + size.y*0.5` 把网格“居中”——`GenMeshCube` 确实以原点为中心（局部 y ∈ [-0.5, 0.5]），而当前 raylib 的 `GenMeshCylinder` **底面就在 y=0**（局部 y ∈ [0, 1]，并不居中）。于是全部 21 个圆柱类道具（油桶、火盆底座、火盆碗）被画高了 0.5×高度；火盆火焰贴图底部那一小段暗红尾焰刚好从抬高的底座下露出来，也就是截图里火盆下方的“红条”。修复：`EnsurePropMeshes` 生成网格后用 `GetMeshBoundingBox` 记录真实局部包围盒，`PropMeshYOffset` 按 `-min.y * size.y` 求 Y 平移量，不再对任何网格的 pivot 做假设；方块类道具（木箱 / 长椅 / 石台 / 石柱）结果不变，油桶 / 火盆回到地面。`World_PropVisualYRange` 给出“实际绘制出来的”上下边界，新增回归 `GROUND TEST: props=45 round=21 hovered=0 worstGap=0.0000`（修复前最大悬空 0.627 m = 最高火盆底座的半个身高）。
+- **传送门从 billboard 改为固定墙挂面片**：`landmarks[].kind=portal` 之前走 `DrawBillboardCut`，每帧绕 Y 轴转向相机，走到哪它都“正脸”贴过来。现在 portal 用新增的 `DrawSpriteQuad` 按 `landmarks[].yawDeg` 固定朝向绘制（0 = 面向 +Z，即玩家上台阶后走来的方向），并把锚点从 `z=2.464` 收到 `z=2.21`（圣所北墙内表面 2.20 + 1 cm），让拱门真正贴在墙上，只保留尺寸脉动与加色辉光；旗帜 `kind=banner` 仍是面向相机的布片。新增回归 `PORTAL TEST: fixed=1 yawA=0.000 yawB=0.000 yawDeg=0.0 bannerStillBillboard=1 pos=(44.00,2.83,2.21) wallZ=2.20`。`tools/import_castle_v1.py` 生成器与关卡 JSON 已同步修改，重跑生成器不会丢。
+
+![圣所传送门（v2.2：固定在北墙上的拱门，从侧面看有真实透视收缩，不再追着相机转）](docs/screenshots/portal_fixed.png)
+![大厅西北角油桶与火盆（v2.2：圆柱道具贴地、接触阴影对齐；火苗从碗口升起）](docs/screenshots/barrel.png)
 
 ## 玩法一览
 
@@ -138,7 +148,7 @@ build-VisualStudio2022.bat :: 生成 build/ 下 .sln
 
 ## 自动回归与截图验收
 
-`src/autoshot.c` 仅在 `-DAUTOSHOT` 构建时链接：它走完整流程并截 16 张图到 `screenshots/shot_*.png`（含一张火盆近景 `shot_16_hall_brazier.png`），同时把断言写入日志。仓库带一个开发者脚本：
+`src/autoshot.c` 仅在 `-DAUTOSHOT` 构建时链接：它走完整流程并截 18 张图到 `screenshots/shot_*.png`（含火盆近景 `shot_16_hall_brazier.png`、偏心视角的传送门 `shot_17_portal_fixed.png`、油桶贴地近景 `shot_18_grounded_barrel.png`），同时把断言写入日志。仓库带一个开发者脚本：
 
 ```powershell
 powershell -File tools/run_autoshot.ps1
@@ -158,9 +168,11 @@ STEP TEST stairs full: topY=2.800 topZ=13.60 peakY=2.800 backY=0.000 backZ=27.60
 PROP TEST: benchFound=1 benchTop=0.86 brazierBlocks=1 brazierRay=1 brazierNotSteppable=1
 LEDGE TEST: offBenchX=16.70 keptY=0.86 floorBelow=0.00 movedAll=1 wouldFall=1
 ASSET3D TEST: registered=0 rootOk=1 extRejected=1 traversalRejected=1 absoluteRejected=1 missingRejected=1 unknownRejected=1 formats=glb, gltf, obj, iqm, m3d, vox
+GROUND TEST: props=45 round=21 hovered=0 worstGap=0.0000
+PORTAL TEST: fixed=1 yawA=0.000 yawB=0.000 yawDeg=0.0 bannerStillBillboard=1 pos=(44.00,2.83,2.21) wallZ=2.20
 ```
 
-`HEIGHT TEST` 用 `World_MoveActor` 把探针从大厅沿楼梯走到坡面中段，验证地面高度连续上升到 2.04 m、坡面无阻挡、圣所平台顶面 2.80 m、BOSS 出生在平台上。`STEP TEST dais / stairs full` 改用玩家真实的 `World_TryStepMove` 全程直上直下（不跳）——矮台上下各 80 步、石阶到高台往返 260 步全部成功且终点高度正确。`PROP TEST / LEDGE TEST` 验证实心道具顶部可站立、火盆挡人挡子弹、走出工作台边缘不会被卡住而会下落。`ASSET3D TEST` 验证模型注册表为空、资源根正确、路径校验拒绝扩展名 / 越界 / 绝对路径 / 缺失文件；接口加载链路另用临时 OBJ 做过一次冒烟（日志 `Assets3D: loaded 'selftest' meshes=1 materials=1 triangles=12`），测试后已删除，仓库不附带模型。
+`HEIGHT TEST` 用 `World_MoveActor` 把探针从大厅沿楼梯走到坡面中段，验证地面高度连续上升到 2.04 m、坡面无阻挡、圣所平台顶面 2.80 m、BOSS 出生在平台上。`STEP TEST dais / stairs full` 改用玩家真实的 `World_TryStepMove` 全程直上直下（不跳）——矮台上下各 80 步、石阶到高台往返 260 步全部成功且终点高度正确。`PROP TEST / LEDGE TEST` 验证实心道具顶部可站立、火盆挡人挡子弹、走出工作台边缘不会被卡住而会下落。`ASSET3D TEST` 验证模型注册表为空、资源根正确、路径校验拒绝扩展名 / 越界 / 绝对路径 / 缺失文件；接口加载链路另用临时 OBJ 做过一次冒烟（日志 `Assets3D: loaded 'selftest' meshes=1 materials=1 triangles=12`），测试后已删除，仓库不附带模型。`GROUND TEST` 遍历全部 45 个道具，用与绘制时相同的网格包围盒核对“实际绘制底面 == 逻辑脚底 `pos.y`”（21 个圆柱道具在内，悬空数为 0）；`PORTAL TEST` 从两个相隔很远的相机位置询问传送门的绘制朝向，必须保持相同且等于 `yawDeg`，同时确认旗帜仍然是朝向相机的 billboard。
 
 ## 目录结构
 

@@ -151,6 +151,23 @@ static void DrawSky(Vector3 camPos)
 /* Billboards                                                                */
 /* ------------------------------------------------------------------------- */
 /*
+ * DrawSpriteQuad —— 用共享 g_quadMesh 画一个竖立的贴图四边形（底边中心在 pos）。
+ * yawRad 是四边形绕 Y 轴的朝向（弧度）；直接决定它「面朝哪边」，与相机无关。
+ */
+static void DrawSpriteQuad(Texture2D tex, Vector4 uv, Vector3 pos, float w, float h, Color tint, float cut, float yawRad)
+{
+    Matrix mat = MatrixMultiply(MatrixMultiply(MatrixScale(w, h, 1.0f), MatrixRotateY(yawRad)),
+                                MatrixTranslate(pos.x, pos.y, pos.z));
+    float t[4] = { tint.r / 255.0f, tint.g / 255.0f, tint.b / 255.0f, 1.0f };
+    float u[4] = { uv.x, uv.y, uv.z, uv.w };
+    SetShaderValue(g_spriteShader, g_sprLocTint, t, SHADER_UNIFORM_VEC4);
+    SetShaderValue(g_spriteShader, g_sprLocUvRect, u, SHADER_UNIFORM_VEC4);
+    SetShaderValue(g_spriteShader, g_sprLocAlphaCut, &cut, SHADER_UNIFORM_FLOAT);
+    g_quadMat.maps[MATERIAL_MAP_DIFFUSE].texture = tex;
+    DrawMesh(g_quadMesh, g_quadMat, mat);
+}
+
+/*
  * DrawBillboardCut —— 核心 billboard 绘制：让单位四边形绕 Y 轴朝向相机，底边中心放在 pos。
  * 参数：tex 贴图；uv 子矩形 (x,y,w,h)（图集选格）；pos 底边中心世界坐标；w/h 世界尺寸；
  *       tint 颜色；cut alphaCut（低于此 alpha 的像素被 sprite.fs discard，用于镂空精灵）。
@@ -161,15 +178,7 @@ static void DrawBillboardCut(Texture2D tex, Vector4 uv, Vector3 pos, float w, fl
     Vector3 toCam = { s_cam.position.x - pos.x, 0.0f, s_cam.position.z - pos.z };
     if (fabsf(toCam.x) < 1e-5f && fabsf(toCam.z) < 1e-5f) toCam.z = 1.0f;
     float yaw = atan2f(toCam.x, toCam.z);
-    Matrix mat = MatrixMultiply(MatrixMultiply(MatrixScale(w, h, 1.0f), MatrixRotateY(yaw)),
-                                MatrixTranslate(pos.x, pos.y, pos.z));
-    float t[4] = { tint.r / 255.0f, tint.g / 255.0f, tint.b / 255.0f, 1.0f };
-    float u[4] = { uv.x, uv.y, uv.z, uv.w };
-    SetShaderValue(g_spriteShader, g_sprLocTint, t, SHADER_UNIFORM_VEC4);
-    SetShaderValue(g_spriteShader, g_sprLocUvRect, u, SHADER_UNIFORM_VEC4);
-    SetShaderValue(g_spriteShader, g_sprLocAlphaCut, &cut, SHADER_UNIFORM_FLOAT);
-    g_quadMat.maps[MATERIAL_MAP_DIFFUSE].texture = tex;
-    DrawMesh(g_quadMesh, g_quadMat, mat);
+    DrawSpriteQuad(tex, uv, pos, w, h, tint, cut, yaw);
 }
 
 /* Render_DrawBillboard —— 对外公开的 billboard 接口（alphaCut 固定 0.45），供拾取物 / 敌人等调用 */
@@ -182,9 +191,25 @@ void Render_DrawBillboard(Texture2D tex, Vector4 uv, Vector3 pos, float w, float
 /* World sprites: torches, flames, banners, portal                           */
 /* ------------------------------------------------------------------------- */
 /*
+ * Render_LandmarkYawRad —— 某个 landmark 本帧的绘制朝向（弧度）。
+ *   · portal：固定为关卡数据里的 yawDeg（0 = 面向 +Z），不随相机位置变化——它是嵌在
+ *     圣所北墙上的拱门，不是贴脸旋转的精灵；
+ *   · banner：旗帜是布片，仍旧面向相机的 billboard（沿用 DrawBillboardCut 的算法）。
+ * 绘制（DrawLevelSprites）与 autoshot 的 PORTAL TEST 共用本函数。
+ */
+float Render_LandmarkYawRad(const LandmarkDef *l, Vector3 camPos)
+{
+    if (l->kind == LANDMARK_PORTAL) return l->yawDeg * DEG2RAD;
+    Vector3 toCam = { camPos.x - l->pos.x, 0.0f, camPos.z - l->pos.z };
+    if (fabsf(toCam.x) < 1e-5f && fabsf(toCam.z) < 1e-5f) toCam.z = 1.0f;
+    return atan2f(toCam.x, toCam.z);
+}
+
+/*
  * DrawLevelSprites —— 绘制关卡内的场景精灵：
- *   1) 大厅北墙铁闸两侧的两面旗帜（位置硬编码 16.5/23.5 格，贴墙前 0.14m）；
- *   2) 圣所传送门 (20.0, 1.12 格，y=0.03)：两层 billboard + 脉动尺寸 + 加色辉光；
+ *   1) 旗帜（landmarks[].kind=banner）：始终面向相机的 billboard；
+ *   2) 圣所传送门（landmarks[].kind=portal）：朝向固定的墙挂四边形（yawDeg=0 → 面向 +Z，
+ *      即玩家上台阶后走来的方向；不再随相机旋转），两层贴图 + 脉动尺寸 + 加色辉光；
  *   3) 全部火把 / 火盆：壁挂托架（g_texTorch，仅非火盆）+ 4 帧火焰图集循环
  *      （frame = (t*11 + seed*3.1) & 3，每帧 0.25 宽），火焰尺寸随双频正弦闪烁，
  *      再加一层偏暗的加色层模拟光晕。
@@ -204,12 +229,15 @@ static void DrawLevelSprites(void)
             float pulse = 0.5f + 0.5f * sinf(t * 2.3f);
             float w = l->w + 0.06f * pulse;
             float h = l->h + 0.08f * pulse;
+            /* Fixed facing (level data landmarks[].yawDeg): the portal is a wall-mounted
+             * arch, so it must NOT billboard toward the camera like a pickup or enemy. */
+            float yaw = Render_LandmarkYawRad(l, s_cam.position);
             Color pt = { 255, (unsigned char)(208 + 40 * pulse), (unsigned char)(236 + 19 * pulse), 255 };
-            DrawBillboardCut(g_texPortal, (Vector4){ 0, 0, 1, 1 }, l->pos, w, h, pt, 0.16f);
+            DrawSpriteQuad(g_texPortal, (Vector4){ 0, 0, 1, 1 }, l->pos, w, h, pt, 0.16f, yaw);
             BeginBlendMode(BLEND_ADDITIVE);
             float glow = 0.30f + 0.25f * pulse;
             Color gt = { (unsigned char)(70 * glow), (unsigned char)(96 * glow), (unsigned char)(150 * glow), 255 };
-            DrawBillboardCut(g_texPortal, (Vector4){ 0, 0, 1, 1 }, l->pos, w * 1.06f, h * 1.05f, gt, 0.16f);
+            DrawSpriteQuad(g_texPortal, (Vector4){ 0, 0, 1, 1 }, l->pos, w * 1.06f, h * 1.05f, gt, 0.16f, yaw);
             EndBlendMode();
         }
     }

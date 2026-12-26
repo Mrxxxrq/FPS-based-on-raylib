@@ -530,7 +530,11 @@ zones = [
 landmarks = [
     {"kind": "banner", "pos": r3((16.5 * CELL, 2.45, 12 * CELL - 0.14)), "size": [0.74, 1.48]},
     {"kind": "banner", "pos": r3((23.5 * CELL, 2.45, 12 * CELL - 0.14)), "size": [0.74, 1.48]},
-    {"kind": "portal", "pos": r3((20.0 * CELL, PLATEAU + 0.03, 1.12 * CELL)), "size": [1.72, 2.30],
+    # The portal is a FIXED wall-mounted quad (not a camera-facing billboard): flush against the
+    # shrine's north wall (inner face z = 2.2 m, +1 cm to avoid z-fighting) and yawDeg 0 = facing +Z,
+    # the direction the player approaches from. Change yawDeg if you move it to another wall.
+    {"kind": "portal", "pos": r3((20.0 * CELL, PLATEAU + 0.03, 1.0 * CELL + 0.01)), "size": [1.72, 2.30],
+     "yawDeg": 0.0,
      "trigger": r3((20.0 * CELL, PLATEAU, 1.95 * CELL)), "triggerRadius": 1.05},
 ]
 
