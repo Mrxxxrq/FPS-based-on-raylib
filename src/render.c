@@ -55,11 +55,6 @@ static Mesh s_skyMesh;
 static Material s_skyMat;
 static Camera3D s_cam;
 
-static const float FOG_COLOR[3] = { 0.040f, 0.047f, 0.088f };
-static const float FOG_START = 8.0f;
-static const float FOG_END = 46.0f;
-static const float FOG_DENSITY = 0.88f;
-
 /* Game_IsPlaying —— 当前是否处于正常游玩态（STATE_PLAYING），供 UI / 测试判断 */
 bool Game_IsPlaying(void)
 {
@@ -143,16 +138,13 @@ void Render_Shutdown(void)
  */
 static void DrawSky(Vector3 camPos)
 {
-    float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-    float zero = 0.0f;
-    SetShaderValue(g_worldShader, g_locTint, white, SHADER_UNIFORM_VEC4);
-    SetShaderValue(g_worldShader, g_locFogDensity, &zero, SHADER_UNIFORM_FLOAT);
+    /* The panorama is drawn with the world shader but must not be fogged. */
+    World_SetShaderFogDensity(g_worldShader, 0.0f);
     Matrix m = MatrixTranslate(camPos.x, 0.0f, camPos.z);
     rlDisableBackfaceCulling();
     DrawMesh(s_skyMesh, s_skyMat, m);
     rlEnableBackfaceCulling();
-    float dens = FOG_DENSITY;
-    SetShaderValue(g_worldShader, g_locFogDensity, &dens, SHADER_UNIFORM_FLOAT);
+    World_SetShaderFogDensity(g_worldShader, World_Atmosphere()->fogDensity);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -202,31 +194,24 @@ static void DrawLevelSprites(void)
 {
     float t = g_game.time;
 
-    /* Banners hung on the Great Hall's north wall, flanking the stair gate. */
-    static const Vector3 banners[2] = {
-        { 16.5f * CELL, 1.90f, 12.0f * CELL - 0.14f },
-        { 23.5f * CELL, 1.90f, 12.0f * CELL - 0.14f }
-    };
-    for (int i = 0; i < 2; i++) {
-        float sway = sinf(t * 1.3f + (float)i * 1.7f) * 0.03f;
-        DrawBillboardCut(g_texBanner, (Vector4){ 0, 0, 1, 1 }, banners[i], 0.74f, 1.48f,
-                         (Color){ 214, 204, 196, 255 }, 0.4f);
-        (void)sway;
-    }
-
-    /* Portal in the Obsidian Shrine. */
-    {
-        float pulse = 0.5f + 0.5f * sinf(t * 2.3f);
-        Vector3 pp = { 20.0f * CELL, 0.03f, 1.12f * CELL };
-        float w = 1.72f + 0.06f * pulse;
-        float h = 2.30f + 0.08f * pulse;
-        Color pt = { 255, (unsigned char)(208 + 40 * pulse), (unsigned char)(236 + 19 * pulse), 255 };
-        DrawBillboardCut(g_texPortal, (Vector4){ 0, 0, 1, 1 }, pp, w, h, pt, 0.16f);
-        BeginBlendMode(BLEND_ADDITIVE);
-        float glow = 0.30f + 0.25f * pulse;
-        Color gt = { (unsigned char)(70 * glow), (unsigned char)(96 * glow), (unsigned char)(150 * glow), 255 };
-        DrawBillboardCut(g_texPortal, (Vector4){ 0, 0, 1, 1 }, pp, w * 1.06f, h * 1.05f, gt, 0.16f);
-        EndBlendMode();
+    /* Banners and the portal come from the level JSON landmarks[]. */
+    for (int i = 0; i < World_LandmarkCount(); i++) {
+        const LandmarkDef *l = World_LandmarkAt(i);
+        if (l->kind == LANDMARK_BANNER) {
+            DrawBillboardCut(g_texBanner, (Vector4){ 0, 0, 1, 1 }, l->pos, l->w, l->h,
+                             (Color){ 214, 204, 196, 255 }, 0.4f);
+        } else if (l->kind == LANDMARK_PORTAL) {
+            float pulse = 0.5f + 0.5f * sinf(t * 2.3f);
+            float w = l->w + 0.06f * pulse;
+            float h = l->h + 0.08f * pulse;
+            Color pt = { 255, (unsigned char)(208 + 40 * pulse), (unsigned char)(236 + 19 * pulse), 255 };
+            DrawBillboardCut(g_texPortal, (Vector4){ 0, 0, 1, 1 }, l->pos, w, h, pt, 0.16f);
+            BeginBlendMode(BLEND_ADDITIVE);
+            float glow = 0.30f + 0.25f * pulse;
+            Color gt = { (unsigned char)(70 * glow), (unsigned char)(96 * glow), (unsigned char)(150 * glow), 255 };
+            DrawBillboardCut(g_texPortal, (Vector4){ 0, 0, 1, 1 }, l->pos, w * 1.06f, h * 1.05f, gt, 0.16f);
+            EndBlendMode();
+        }
     }
 
     /* Torches, braziers and their animated flames. */
@@ -241,14 +226,15 @@ static void DrawLevelSprites(void)
         Vector4 fuv = { frame * 0.25f, 0.0f, 0.25f, 1.0f };
         float flick = 1.0f + 0.06f * sinf(t * 13.0f + tc->seed * 2.3f) + 0.04f * sinf(t * 7.3f + tc->seed);
         float fw, fh, fy;
+        float lightY = tc->pos.y + (tc->brazier ? 1.15f : 0.95f) * sc;
         if (tc->brazier) {
             fw = 0.70f * sc * flick;
             fh = 1.04f * sc * flick;
-            fy = tc->light.pos.y - fh * 0.58f;
+            fy = lightY - fh * 0.58f;
         } else {
             fw = 0.36f * sc * flick;
             fh = 0.54f * sc * flick;
-            fy = tc->light.pos.y - fh * 0.50f;
+            fy = lightY - fh * 0.50f;
         }
         Vector3 fp = { tc->pos.x, fy, tc->pos.z };
         DrawBillboardCut(g_texFlame, fuv, fp, fw, fh, (Color){ 255, 250, 240, 255 }, 0.22f);
@@ -605,17 +591,11 @@ void Render_Frame(void)
     s_cam = cam;
     g_spriteViewYaw = atan2f(cam.target.x - cam.position.x, -(cam.target.z - cam.position.z));
 
-    /* ---- shader uniforms shared by the whole scene ---- */
-    float fogCol[3] = { FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2] };
-    float fStart = FOG_START, fEnd = FOG_END, fDens = FOG_DENSITY;
-    SetShaderValue(g_worldShader, g_locFogColor, fogCol, SHADER_UNIFORM_VEC3);
-    SetShaderValue(g_worldShader, g_locFogStart, &fStart, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(g_worldShader, g_locFogEnd, &fEnd, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(g_worldShader, g_locFogDensity, &fDens, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(g_propShader, g_propLocFogColor, fogCol, SHADER_UNIFORM_VEC3);
-    SetShaderValue(g_propShader, g_propLocFogStart, &fStart, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(g_propShader, g_propLocFogEnd, &fEnd, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(g_propShader, g_propLocFogDensity, &fDens, SHADER_UNIFORM_FLOAT);
+    /* ---- per-frame lighting / fog / camera uniforms for world + props ---- */
+    World_SetupShader(g_worldShader, &s_cam, g_game.time);
+    World_SetupShader(g_propShader, &s_cam, g_game.time);
+    float fogCol[3] = { World_Atmosphere()->fogColor[0], World_Atmosphere()->fogColor[1], World_Atmosphere()->fogColor[2] };
+    float fStart = World_Atmosphere()->fogStart, fEnd = World_Atmosphere()->fogEnd, fDens = World_Atmosphere()->fogDensity;
     SetShaderValue(g_spriteShader, g_sprLocFogColor, fogCol, SHADER_UNIFORM_VEC3);
     SetShaderValue(g_spriteShader, g_sprLocFogStart, &fStart, SHADER_UNIFORM_FLOAT);
     SetShaderValue(g_spriteShader, g_sprLocFogEnd, &fEnd, SHADER_UNIFORM_FLOAT);
@@ -633,6 +613,7 @@ void Render_Frame(void)
     BeginMode3D(s_cam);
     DrawSky(s_cam.position);
     World_DrawBatches();
+    World_DrawDoors();
     World_DrawProps();
     DrawLevelSprites();
     DrawEnemies();

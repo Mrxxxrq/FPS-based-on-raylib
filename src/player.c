@@ -115,8 +115,13 @@ void Player_ResetForLevel(void)
     Player *p = &g_player;
     memset(p, 0, sizeof(*p));
     memset(&p->shot, 0, sizeof(p->shot));
-    p->pos = (Vector3){ 19.5f * CELL, 0.0f, 32.2f * CELL };
-    p->yaw = 0.0f;
+    p->pos = World_SpawnPos();
+    {
+        bool found = false;
+        float gy = World_GroundY(p->pos.x, p->pos.z, p->pos.y + 0.5f, &found);
+        if (found) p->pos.y = gy;
+    }
+    p->yaw = World_SpawnYaw();
     p->pitch = -0.03f;
     p->health = 100.0f;
     p->armor = 0.0f;
@@ -537,9 +542,8 @@ static void FireWeapon(void)
     p->shot.muzzleLight = 1.0f;
     p->shot.muzzleSize = w == 1 ? 1.65f : (w == 0 ? 1.0f : 0.78f);
     p->shot.aimSpread = d->pellets > 1 ? 1.0f : 0.38f;
-    int zoneX = (int)floorf(p->pos.x / CELL), zoneZ = (int)floorf(p->pos.z / CELL);
-    char under = World_Cell(zoneX, zoneZ);
-    int noiseKind = (under == '_' || under == 'w') ? 1 : 0;
+    /* surface under the player's feet: 1 = wood, otherwise stone */
+    int noiseKind = World_SurfaceKindAt(p->pos.x, p->pos.z, p->pos.y) == 1 ? 1 : 0;
     Assets_PlaySfxPitch(w == 1 ? SFX_SHOTGUN : (w == 2 ? SFX_SMG : SFX_PISTOL), w == 1 ? 1.0f : (w == 2 ? 0.60f : 0.87f), RandF(0.965f, 1.035f));
     Assets_PlaySfxPitch((noiseKind == 0) ? SFX_IMPACT_STONE : SFX_IMPACT_WOOD, w == 1 ? 0.44f : 0.29f, RandF(0.93f, 1.06f));
     p->kickVelPitch += d->recoilPitch * DEG2RAD * 17.0f;
@@ -608,35 +612,20 @@ static void UpdateInteraction(Player *p)
 {
     p->interactKind = 0;
     p->interactPrompt[0] = 0;
-    p->interactCx = -1;
-    p->interactCy = -1;
+    p->interactDoor = -1;
 
     Vector3 org = { p->pos.x, p->pos.y + 1.25f, p->pos.z };
     Vector3 hd = { sinf(p->yaw), 0.0f, -cosf(p->yaw) };
-    bool hit = false, wall = false;
-    float t = World_Raycast(org, hd, 1.95f, &hit, &wall, NULL);
-    if (!hit || !wall || t < 0.15f) return;
+    WorldHit h;
+    World_RaycastFull(org, hd, 1.95f, &h);
+    if (!h.hit || h.doorIndex < 0 || h.dist < 0.15f) return;
+    int di = h.doorIndex;
+    p->interactDoor = di;
 
-    /* Step just BEYOND the surface that was hit: the ray stops on the face of
-     * the blocking cell, so sampling at (t - eps) would still be in the floor
-     * cell the player stands in.  (t + eps) lands inside the door / gate /
-     * secret-wall cell. */
-    float hx = org.x + hd.x * (t + 0.05f);
-    float hz = org.z + hd.z * (t + 0.05f);
-    int cx = (int)floorf(hx / CELL);
-    int cy = (int)floorf(hz / CELL);
-    if (!World_InBounds(cx, cy)) return;
-    char c = g_map[cy][cx];
-    p->interactCx = cx;
-    p->interactCy = cy;
-
-    if (c == 'D') {
+    if (!World_DoorIsGate(di)) {
         p->interactKind = 1;
         snprintf(p->interactPrompt, sizeof(p->interactPrompt), "按 E 推开木门");
-    } else if (c == 'S') {
-        p->interactKind = 4;
-        snprintf(p->interactPrompt, sizeof(p->interactPrompt), "按 E 推动密墙");
-    } else if (c == 'X') {
+    } else {
         if (p->sigils >= 3 || g_dev.allSigils) {
             p->interactKind = 3;
             snprintf(p->interactPrompt, sizeof(p->interactPrompt), "按 E 开启铁闸");
@@ -644,9 +633,6 @@ static void UpdateInteraction(Player *p)
             p->interactKind = 2;
             snprintf(p->interactPrompt, sizeof(p->interactPrompt), "铁闸紧闭 · 需集齐三枚黑曜圣印（%d/3）", p->sigils);
         }
-    } else {
-        p->interactCx = p->interactCy = -1;
-        return;
     }
 
     if (IsKeyPressed(KEY_E)) Player_Interact();
@@ -668,31 +654,28 @@ static void UpdateInteraction(Player *p)
 void Player_Interact(void)
 {
     Player *p = &g_player;
-    if (p->interactKind == 0 || p->interactCx < 0) return;
-    int ix = p->interactCx, iy = p->interactCy;
+    if (p->interactKind == 0 || p->interactDoor < 0) return;
+    int di = p->interactDoor;
+    Vector3 c = World_DoorCenter(di);
+    bool found = false;
+    float gy = World_GroundY(c.x, c.z, c.y + 2.0f, &found);
+    if (!found) gy = p->pos.y;
     if (p->interactKind == 1) {
-        World_OpenArea(ix, iy);
+        World_OpenDoor(di);
         Assets_PlaySfx(SFX_DOOR, 0.8f);
         FX_Message("木门吱呀着打开了", (Color){ 232, 212, 170, 255 }, 2.2f);
-        FX_SpawnDust((Vector3){ ix * CELL + CELL * 0.5f, 0.2f, iy * CELL + CELL * 0.5f }, 8, (Color){ 170, 160, 140, 120 });
-        p->interactKind = 0; p->interactPrompt[0] = 0;
+        FX_SpawnDust((Vector3){ c.x, gy + 0.2f, c.z }, 8, (Color){ 170, 160, 140, 120 });
+        p->interactKind = 0; p->interactPrompt[0] = 0; p->interactDoor = -1;
     } else if (p->interactKind == 3) {
-        World_OpenArea(ix, iy);
+        World_OpenDoor(di);
         Assets_PlaySfx(SFX_GATE, 0.9f);
         FX_Message("铁闸缓缓升起——黑曜圣所就在前方！", (Color){ 255, 214, 130, 255 }, 3.6f);
-        FX_SpawnDust((Vector3){ ix * CELL + CELL, 0.3f, iy * CELL + CELL * 0.5f }, 14, (Color){ 170, 160, 150, 130 });
+        FX_SpawnDust((Vector3){ c.x, gy + 0.3f, c.z }, 14, (Color){ 170, 160, 150, 130 });
         Player_AddShake(0.45f);
-        p->interactKind = 0; p->interactPrompt[0] = 0;
+        p->interactKind = 0; p->interactPrompt[0] = 0; p->interactDoor = -1;
     } else if (p->interactKind == 2) {
         Assets_PlaySfx(SFX_DRY_FIRE, 0.45f);
         snprintf(p->interactPrompt, sizeof(p->interactPrompt), "铁闸纹丝不动——还缺 %d 枚圣印", 3 - p->sigils);
-    } else if (p->interactKind == 4) {
-        World_OpenArea(ix, iy);
-        Assets_PlaySfx(SFX_SECRET, 0.85f);
-        FX_Message("机括轻响——密墙后竟藏着一间密室！", (Color){ 200, 176, 255, 255 }, 3.4f);
-        FX_SpawnDust((Vector3){ ix * CELL + CELL * 0.5f, 0.2f, iy * CELL + CELL * 0.5f }, 12, (Color){ 160, 150, 150, 130 });
-        Player_AddShake(0.3f);
-        p->interactKind = 0; p->interactPrompt[0] = 0;
     }
 }
 
@@ -796,9 +779,9 @@ const char *Player_CurrentInteractPrompt(void)
  */
 static SfxId StepSoundAt(const Player *p, int variant)
 {
-    char c = World_Cell((int)floorf(p->pos.x / CELL), (int)floorf(p->pos.z / CELL));
-    if (c == '_' || c == 'w') return (SfxId)(SFX_STEP_WOOD1 + (variant & 3));
-    if (c == 'r') return (SfxId)(SFX_STEP_CARPET1 + (variant & 3));
+    int kind = World_SurfaceKindAt(p->pos.x, p->pos.z, p->pos.y);
+    if (kind == 1) return (SfxId)(SFX_STEP_WOOD1 + (variant & 3));
+    if (kind == 2) return (SfxId)(SFX_STEP_CARPET1 + (variant & 3));
     return (SfxId)(SFX_STEP_STONE1 + (variant & 3));
 }
 
@@ -903,13 +886,22 @@ void Player_Update(float dt)
     p->vx += (wx - p->vx) * k;
     p->vz += (wz - p->vz) * k;
 
-    if (fabsf(p->vx) > 1e-5f) {
-        if (!World_BlockedAt(p->pos.x + p->vx * dt, p->pos.z, PLAYER_RADIUS)) p->pos.x += p->vx * dt;
-        else p->vx = 0.0f;
-    }
-    if (fabsf(p->vz) > 1e-5f) {
-        if (!World_BlockedAt(p->pos.x, p->pos.z + p->vz * dt, PLAYER_RADIUS)) p->pos.z += p->vz * dt;
-        else p->vz = 0.0f;
+    /* X/Z 分轴移动。在地面：World_TryStepMove 允许迈上 ≤0.36 m 的台阶并贴地
+     * （楼梯坡面因此能平滑走上去）；在空中：World_AirMove 只做身体区间阻挡。 */
+    if (p->onGround) {
+        if (fabsf(p->vx) > 1e-5f) {
+            if (!World_TryStepMove(&p->pos, p->vx * dt, 0.0f, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT)) p->vx = 0.0f;
+        }
+        if (fabsf(p->vz) > 1e-5f) {
+            if (!World_TryStepMove(&p->pos, 0.0f, p->vz * dt, PLAYER_RADIUS, PLAYER_BODY_HEIGHT, PLAYER_STEP_HEIGHT)) p->vz = 0.0f;
+        }
+    } else {
+        if (fabsf(p->vx) > 1e-5f) {
+            if (!World_AirMove(&p->pos, p->vx * dt, 0.0f, PLAYER_RADIUS, PLAYER_BODY_HEIGHT)) p->vx = 0.0f;
+        }
+        if (fabsf(p->vz) > 1e-5f) {
+            if (!World_AirMove(&p->pos, 0.0f, p->vz * dt, PLAYER_RADIUS, PLAYER_BODY_HEIGHT)) p->vz = 0.0f;
+        }
     }
     p->landImpact += (ClampF(p->vy * 0.041f, -0.19f, 0.19f) - p->landImpact) * fminf(1.0f, dt * 16.0f);
 
@@ -918,16 +910,33 @@ void Player_Update(float dt)
         p->onGround = false;
         Assets_PlaySfxPitch(StepSoundAt(p, rand() % 4), 0.42f, 0.84f);
     }
-    p->vy -= 15.0f * dt;
-    p->pos.y += p->vy * dt;
-    if (p->pos.y <= 0.0f) {
-        if (!p->onGround) {
+
+    /* 竖直方向：站在地面时贴合脚下可行走面（楼梯坡面逐帧变化）；走下高台沿
+     * 本帧的支撑面时换算重力下落；下落穿过地面高度时落地。 */
+    if (p->onGround) {
+        bool gf = false;
+        float gy = World_GroundY(p->pos.x, p->pos.z, p->pos.y + PLAYER_STEP_HEIGHT + 0.01f, &gf);
+        if (gf && p->pos.y - gy <= 0.9f) {
+            p->pos.y = gy;
+            p->vy = 0.0f;
+        } else {
+            p->onGround = false;   /* stepped off a ledge: start falling */
+        }
+    }
+    if (!p->onGround) {
+        p->vy -= 15.0f * dt;
+        float ny = p->pos.y + p->vy * dt;
+        bool gf = false;
+        float gy = World_GroundY(p->pos.x, p->pos.z, p->pos.y + 0.05f, &gf);
+        if (p->vy <= 0.0f && gf && ny <= gy) {
             p->landKick = ClampF(fabsf(p->vy) * 0.022f, 0.03f, 0.20f) + 0.04f;
             Assets_PlaySfxPitch(StepSoundAt(p, rand() % 4), 0.55f, 0.84f);
+            p->pos.y = gy;
+            p->vy = 0.0f;
+            p->onGround = true;
+        } else {
+            p->pos.y = ny;
         }
-        p->pos.y = 0.0f;
-        p->vy = 0.0f;
-        p->onGround = true;
     }
 
     float hs = sqrtf(p->vx * p->vx + p->vz * p->vz);
@@ -997,12 +1006,16 @@ void Player_Update(float dt)
         }
     }
 
-    /* ---- victory: step into the shrine portal ---- */
+    /* ---- victory: step into the shrine portal (landmark from level JSON) ---- */
     if (g_game.state == STATE_PLAYING) {
-        float px = 20.0f * CELL, pz = 1.95f * CELL;
-        float dx = p->pos.x - px, dz = p->pos.z - pz;
-        if (dx * dx + dz * dz < 1.05f * 1.05f) {
-            Game_SetState(STATE_VICTORY);
+        for (int i = 0; i < World_LandmarkCount(); i++) {
+            const LandmarkDef *l = World_LandmarkAt(i);
+            if (!l || l->kind != LANDMARK_PORTAL) continue;
+            float dx = p->pos.x - l->trigger.x, dz = p->pos.z - l->trigger.z;
+            if (fabsf(p->pos.y - l->trigger.y) < 1.6f && dx * dx + dz * dz < l->triggerRadius * l->triggerRadius) {
+                Game_SetState(STATE_VICTORY);
+                break;
+            }
         }
     }
 }

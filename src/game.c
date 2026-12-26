@@ -117,8 +117,10 @@ void Game_StartNew(void)
 const char *Game_ObjectiveText(void)
 {
     static char buf[160];
-    bool gateOpen = g_doorOpen[19][11] || g_doorOpen[20][11];
-    bool frontDoorOpen = g_doorOpen[19][24] || g_doorOpen[20][24];
+    int gate = World_FindDoor("gate");
+    int front = World_FindDoor("front_door");
+    bool gateOpen = World_DoorIsOpen(gate);
+    bool frontDoorOpen = World_DoorIsOpen(front);
     if (gateOpen) return "目标：穿过铁闸，踏入黑曜圣所";
     if (!frontDoorOpen) return "目标：推开前庭北面的木门，进入古堡（走到门前按 E）";
     if (g_player.sigils >= 3) return "目标：圣印已集齐——沿大厅北侧石阶而上，开启铁闸";
@@ -565,6 +567,7 @@ void Game_Update(float dt)
         if (g_game.state == STATE_PLAYING) Assets_SetCursorVisible(true);
         return;
     }
+    World_UpdateDoors(dt);   /* door swing / gate rise animations advance in every state */
     switch (g_game.state) {
         case STATE_TITLE: {
             int choice = MenuInput(s_titleItems, 3, 368);

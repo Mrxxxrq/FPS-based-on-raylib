@@ -1,286 +1,1057 @@
 /*
  * =============================================================================
- *  黑曜堡 · OBSIDIAN KEEP —— 世界：地图、碰撞、射线、光照与静态网格（src/world.c）
+ *  黑曜堡 · OBSIDIAN KEEP —— 世界 v2：数据驱动 3D 关卡 / 碰撞 / 射线 / 动态门 /
+ *                             实时点光与静态网格（src/world.c）
  * =============================================================================
  *
- *  数据模型（全部是固定大小的二维数组，不用动态内存）：
- *    g_map[y][x]        40×36 字符网格，读自 resources/maps/castle.map。
- *                       地板字符：'.' ',' '_' 'w' ';' ':' 'r' '='（World_IsFloorChar）
- *                       墙体字符：'#' 'H' 'B' 'C' 'K' 'W' 'D' 'X' 'S'（World_IsWallChar）
- *                       门类字符：'D' 木门、'X' 铁闸、'S' 密墙；打开后原地改写为地板字符。
- *    g_doorOpen[x][y]   注意 [x][y] 顺序与 g_map 相反：门/铁闸/密墙是否已开。
- *    g_doorFloor[x][y]  该门打开后变成哪种地板（World_LoadMap 时按相邻地板挑选，优先室内材质）。
- *    s_navBlocked[x][y]  敌人寻路用的阻挡表 = 墙/门 + 实心道具（World_RebuildNav 重算）。
+ *  与 v1（40×36 字符网格 + 统一 4.4 m 墙高 + 顶点烘焙光）不同，v2 的世界完全来自
+ *  resources/levels/obsidian_keep.json（由 tools/import_castle_v1.py 迁移生成，
+ *  之后 JSON 本身是唯一数据源）：
  *
- *  坐标约定：
- *    格子 (cx,cy) 占据世界 [cx*CELL, (cx+1)*CELL) × [cy*CELL, (cy+1)*CELL)，CELL = 2.2m，
- *    墙高 WALL_HEIGHT = 4.4m。y 轴向上；地图北 = -Z（y 小），南 = +Z（y 大），
- *    西 = -X（x 小），东 = +X（x 大）。Player yaw=0 面向北。
+ *    brushes[]   盒体 / 参数化楼梯。role = floor（可行走面）/ solid（墙、柱）/
+ *                ceiling / trim（装饰梁）。单位米，任意长宽高 → 真实层高、抬升平台。
+ *    doors[]     薄门扇实体（不再是格子字符）：木门双扇绕门轴旋转打开，铁闸整体
+ *                上升；开门时碰撞 / 寻路立即更新，渲染单独绘制。
+ *    lights[]    动态点光源（受火把 / 火盆闪烁），不再烘焙。见 World_SetupShader。
+ *    materials[] 材质：贴图 + 粗糙度 / 金属度 / 法线强度 / 自发光 / 世界 UV 尺度。
+ *    props / pickups / enemies / zones / landmarks  全部数据化（见 level.c）。
  *
- *  碰撞：
- *    玩家 / 敌人都是半径约 0.3m 的圆柱，只用 XZ 平面做圆 vs 格子 AABB / 道具 AABB 判定
- *    （World_BlockedAt），World_MoveActor 分轴尝试移动实现沿墙滑动。
+ *  坐标：+X 东，+Y 上，+Z 南，单位米。寻路仍用 2.2 m 的 40×36 格子（MAP_W×MAP_H），
+ *  由几何反推（World_RebuildNav），只服务于敌人的 BFS，不参与玩家碰撞。
  *
- *  射线：
- *    RaycastGridWalls 用 2D DDA 逐格步进找墙（返回距离）；RaycastProps 对道具做
- *    圆柱（油桶）/ AABB（箱、柱、长椅）解析求交；World_RaycastEx 再叠加地板 (y=0)
- *    与室内天花板 (y=WALL_HEIGHT) 两个平面，输出命中点法线 / 是否墙体 / 道具下标。
+ *  碰撞模型（全部 Y 轴感知）：
+ *    · 地面：只认 role=floor 的盒体顶面与楼梯坡面；World_GroundY 取不高于脚底+step
+ *      的最高面。
+ *    · 身体：圆柱 (x,z,radius) × 竖直区间 [y0,y1] 对 collide 的盒体 / 关闭的门 / 实心
+ *      道具求交（World_BlockedAt3D）。
+ *    · 移动：玩家在地面用 World_TryStepMove（分轴 + 允许上台阶 + 贴地），空中用
+ *      World_AirMove；敌人用 World_MoveActor（同样的贴地滑动）。
+ *    · 楼梯：视觉是逐级台阶盒体，碰撞 / 地面高度用连续坡面（StairSurfaceY），
+ *      所以上台阶时镜头平滑抬升而不会一卡一卡。
  *
- *  渲染网格：
- *    World_RebuildVisuals 会把整张地图重新扫描一遍，按贴图把地板 / 天花板 / 每一面
- *    朝向地板的墙面（AddWallFace）合并成 Quad 列表 → 每张贴图一个 Batch → 上传成
- *    一个静态 Mesh。每一格地板是 2m×2m 的贴图周期（UV 0..2），墙面高 4.4m 分 3 段
- *    （门 / 窗 / 铁闸分 2 段，vMax=1，正好 1:2 贴图）。顶点色直接写入 World_LightAt()
- *    的结果，即「烘焙光照」：光源是静态的 火把 / 火盆 / 额外补光，运行时只由
- *    world.fs 与雾、tint 相乘，不再做逐像素光源计算。
- *    开门 / 破坏道具后会重建网格（只重建一次，不逐帧）。
- *
- *  道具（Prop）：
- *    数据在 level.c 的 g_props[] 里定义与摆放；本模块负责它们的碰撞、射线命中、
- *    受击伤害与破坏流程（World_DamageProp → 碎片/烟尘/音效/掉落），以及用
- *    prop.fs（局部坐标投影平铺 + 世界光照 tint）绘制（World_DrawProps）。
- *    每帧 STATE_PLAYING 末尾调用 World_PruneProps 清理 hp==0 的道具并重建寻路。
- *
- *  调用关系总览：
- *    Player_Update / Enemy_UpdateAll → World_BlockedAt / World_MoveActor
- *    Player FireWeapon / Enemy 射击  → World_RaycastEx / World_RaycastWalls / World_HasLOS
- *    Player_Interact                 → World_OpenArea → World_RebuildNav + World_RebuildVisuals
- *    World_DamageProp                → FX_SpawnDebris / FX_SpawnDust / Assets_PlaySfxPitch /
- *                                      Level_OnPropDestroyed → World_PruneProps → World_RebuildNav
- *    Render_Frame                    → World_DrawBatches / World_DrawProps / World_ZoneName
+ *  射线：World_RaycastFull 对全部 collide 盒体（slab 求交）、楼梯坡面、关闭的门、
+ *  实心道具（圆柱 / AABB）求最近命中并给出真实法线；旧接口是它的薄包装。
  * =============================================================================
  */
 #include "game.h"
+#include "json.h"
 #include "rlgl.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
-char g_map[MAP_H][MAP_W + 1];
-bool g_doorOpen[MAP_W][MAP_H];
-char g_doorFloor[MAP_W][MAP_H];
-static bool s_navBlocked[MAP_W][MAP_H];
+/* ------------------------------------------------------------------------- */
+/* Internal data                                                             */
+/* ------------------------------------------------------------------------- */
+typedef struct Door {
+    char id[24];
+    char label[48];
+    int kind;                 /* 0 wood, 1 gate, 2 secret */
+    Vector3 mn, mx;           /* closed collider box */
+    int material;
+    float swing;              /* wood: +1 / -1 side the leaves open towards */
+    float rise;               /* gate / secret: metres travelled when open */
+    float speed;              /* progress per second (1 / duration) */
+    float progress;           /* 0..1 eased in draw */
+    bool opening;
+    bool opened;
+    int navCells[MAX_DOOR_NAV_CELLS][2];
+    int navCount;
+    Mesh leafMesh;            /* wood double door leaf (local, one mesh reused) */
+    bool hasLeaf;
+    Mesh slabMesh;            /* gate / secret single slab (world coordinates) */
+    bool hasSlab;
+} Door;
 
-typedef struct Quad {
-    Vector3 p[4];
-    Vector2 uv[4];
-    Color c[4];
-} Quad;
-
-typedef struct Batch {
-    int tex;
-    Quad *q;
-    int count;
-    int cap;
+typedef struct MatGpu {
+    bool init;
+    Material world;
+    Material prop;
     Mesh mesh;
     bool hasMesh;
-} Batch;
+} MatGpu;
 
-static Batch s_batches[MAX_WORLD_BATCHES];
-static int s_batchCount = 0;
-static Material s_mat[TEX_COUNT];
-static Material s_propMat[TEX_COUNT];
-static bool s_matInit = false;
+typedef struct WorldVertex {
+    Vector3 pos;
+    Vector3 normal;
+    Vector2 uv;
+    Vector4 tangent;
+} WorldVertex;
+
+typedef struct Builder {
+    WorldVertex *v;
+    int count;
+    int cap;
+} Builder;
+
+static Brush s_brushes[MAX_BRUSHES];
+static int s_brushCount = 0;
+static LevelMaterial s_materials[MAX_LEVEL_MATERIALS];
+static int s_materialCount = 0;
+static MatGpu s_gpu[MAX_LEVEL_MATERIALS];
+static Door s_doors[MAX_DOORS];
+static int s_doorCount = 0;
+static ZoneDef s_zones[MAX_ZONES];
+static int s_zoneCount = 0;
+static LandmarkDef s_landmarks[MAX_LANDMARKS];
+static int s_landmarkCount = 0;
+static PropDef s_propDefs[MAX_PROP_DEFS];
+static int s_propDefCount = 0;
+static PickupDef s_pickupDefs[MAX_PICKUP_DEFS];
+static int s_pickupDefCount = 0;
+static EnemySpawnDef s_enemyDefs[MAX_ENEMY_SPAWNS];
+static int s_enemyDefCount = 0;
+static Vector3 s_spawnPos = { 0 };
+static float s_spawnYaw = 0.0f;
+static Atmosphere s_atmo = {
+    { 0.115f, 0.135f, 0.205f }, { 0.060f, 0.050f, 0.062f },
+    { 0.034f, 0.041f, 0.082f }, 9.0f, 54.0f, 0.90f, 1.0f
+};
+static bool s_levelLoaded = false;
+
+Torch g_torches[MAX_TORCHES];
+int g_torchCount = 0;
+WorldLight g_worldLights[MAX_WORLD_LIGHTS];
+int g_worldLightCount = 0;
+
+static bool s_navBlocked[MAP_W][MAP_H];
+
+static Mesh s_cubeMesh;
+static bool s_cubeInit = false;
 static Mesh s_barrelMesh;
 static bool s_barrelInit = false;
 
+/* names must follow WorldTexId order exactly (see assets.c worldPaths[]) */
+static const char *const s_texNames[TEX_COUNT] = {
+    "wall_stone", "wall_stone_rough", "wall_brick", "wall_dark", "wall_cursed",
+    "wall_secret", "wall_window", "door_wood", "door_gate", "floor_cobble",
+    "floor_flag", "floor_wood", "floor_wood_dark", "floor_tile", "floor_crypt",
+    "floor_carpet", "floor_step", "ceil_wood", "ceil_stone", "crate", "barrel"
+};
+
 /* ------------------------------------------------------------------------- */
-/* Map queries                                                               */
+/* Small helpers                                                             */
 /* ------------------------------------------------------------------------- */
-/* World_InBounds —— 格子坐标是否在地图 40×36 范围内 */
+static inline float ClampF(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static float VComp(Vector3 v, int i) { return i == 0 ? v.x : (i == 1 ? v.y : v.z); }
+static void VSetComp(Vector3 *v, int i, float val) { if (i == 0) v->x = val; else if (i == 1) v->y = val; else v->z = val; }
+
+static Vector3 Vec3FromJson(const JsonValue *arr, Vector3 def)
+{
+    float f[3];
+    if (Json_NumArray(arr, f, 3) == 3) return (Vector3){ f[0], f[1], f[2] };
+    return def;
+}
+
+static Color TintFromJson(const JsonValue *arr, Color def)
+{
+    float f[3];
+    if (Json_NumArray(arr, f, 3) == 3) {
+        return (Color){ (unsigned char)(ClampF(f[0], 0, 1) * 255.0f + 0.5f),
+                        (unsigned char)(ClampF(f[1], 0, 1) * 255.0f + 0.5f),
+                        (unsigned char)(ClampF(f[2], 0, 1) * 255.0f + 0.5f), 255 };
+    }
+    return def;
+}
+
+static int TexIdFromName(const char *name)
+{
+    for (int i = 0; i < TEX_COUNT; i++) if (strcmp(s_texNames[i], name) == 0) return i;
+    return -1;
+}
+
+static int FindMaterial(const char *name)
+{
+    for (int i = 0; i < s_materialCount; i++) if (strcmp(s_materials[i].name, name) == 0) return i;
+    return -1;
+}
+
+static bool DoorBlocks(int idx)
+{
+    if (idx < 0 || idx >= s_doorCount) return false;
+    return !s_doors[idx].opening && !s_doors[idx].opened;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Cached uniform locations (per shader program)                             */
+/* ------------------------------------------------------------------------- */
+#define MAX_U_CACHE 8
+#define MAX_U_NAMES 32
+typedef struct UniformCache {
+    unsigned int program;
+    char names[MAX_U_NAMES][32];
+    int locs[MAX_U_NAMES];
+    int count;
+} UniformCache;
+static UniformCache s_uc[MAX_U_CACHE];
+static int s_ucCount = 0;
+
+static int ULoc(Shader sh, const char *name)
+{
+    UniformCache *c = NULL;
+    for (int i = 0; i < s_ucCount; i++) if (s_uc[i].program == sh.id) { c = &s_uc[i]; break; }
+    if (!c) {
+        if (s_ucCount >= MAX_U_CACHE) return -1;
+        c = &s_uc[s_ucCount++];
+        memset(c, 0, sizeof(*c));
+        c->program = sh.id;
+    }
+    for (int i = 0; i < c->count; i++) if (strcmp(c->names[i], name) == 0) return c->locs[i];
+    if (c->count >= MAX_U_NAMES) return -1;
+    int loc = GetShaderLocation(sh, name);
+    if (loc < 0) {
+        /* array uniforms: try the [0] spelling as well (some GLSL compilers need it) */
+        char alt[40];
+        snprintf(alt, sizeof(alt), "%s[0]", name);
+        loc = GetShaderLocation(sh, alt);
+    }
+    snprintf(c->names[c->count], 32, "%s", name);
+    c->locs[c->count] = loc;
+    c->count++;
+    return loc;
+}
+
+static void USetFloat(Shader sh, const char *name, float v)
+{
+    int loc = ULoc(sh, name);
+    if (loc >= 0) SetShaderValue(sh, loc, &v, SHADER_UNIFORM_FLOAT);
+}
+
+static void USetInt(Shader sh, const char *name, int v)
+{
+    int loc = ULoc(sh, name);
+    if (loc >= 0) SetShaderValue(sh, loc, &v, SHADER_UNIFORM_INT);
+}
+
+static void USetVec3(Shader sh, const char *name, const float v[3])
+{
+    int loc = ULoc(sh, name);
+    if (loc >= 0) SetShaderValue(sh, loc, v, SHADER_UNIFORM_VEC3);
+}
+
+static void USetVec4(Shader sh, const char *name, const float v[4])
+{
+    int loc = ULoc(sh, name);
+    if (loc >= 0) SetShaderValue(sh, loc, v, SHADER_UNIFORM_VEC4);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Stairs: continuous collision surface + ray intersection                   */
+/* ------------------------------------------------------------------------- */
+static bool StairInBounds(const Brush *b, float x, float z)
+{
+    return x >= b->min.x - 1e-4f && x <= b->max.x + 1e-4f &&
+           z >= b->min.z - 1e-4f && z <= b->max.z + 1e-4f;
+}
+
+static float StairSurfaceY(const Brush *b, float x, float z)
+{
+    float t = 0.0f;
+    switch (b->highSide) {
+        case HIGH_NORTH: t = (b->max.z - z) / fmaxf(b->max.z - b->min.z, 1e-5f); break;
+        case HIGH_SOUTH: t = (z - b->min.z) / fmaxf(b->max.z - b->min.z, 1e-5f); break;
+        case HIGH_EAST:  t = (x - b->min.x) / fmaxf(b->max.x - b->min.x, 1e-5f); break;
+        default:         t = (b->max.x - x) / fmaxf(b->max.x - b->min.x, 1e-5f); break;
+    }
+    return b->min.y + (b->max.y - b->min.y) * ClampF(t, 0.0f, 1.0f);
+}
+
+/* plane: y + nx*x + nz*z = c  (north: nx=0, nz=A …) */
+static bool RayStairs(const Brush *b, Vector3 o, Vector3 d, float maxT, float *tOut, Vector3 *nOut)
+{
+    float rise = b->max.y - b->min.y;
+    float A, px = 0.0f, pz = 0.0f, c;
+    switch (b->highSide) {
+        case HIGH_NORTH:
+            A = rise / fmaxf(b->max.z - b->min.z, 1e-5f);
+            pz = A; c = b->min.y + A * b->max.z; break;
+        case HIGH_SOUTH:
+            A = rise / fmaxf(b->max.z - b->min.z, 1e-5f);
+            pz = -A; c = b->min.y - A * b->min.z; break;
+        case HIGH_EAST:
+            A = rise / fmaxf(b->max.x - b->min.x, 1e-5f);
+            px = -A; c = b->min.y - A * b->min.x; break;
+        default: /* HIGH_WEST */
+            A = rise / fmaxf(b->max.x - b->min.x, 1e-5f);
+            px = A; c = b->min.y + A * b->max.x; break;
+    }
+    float denom = d.y + px * d.x + pz * d.z;
+    if (fabsf(denom) < 1e-7f) return false;
+    float t = (c - (o.y + px * o.x + pz * o.z)) / denom;
+    if (t <= 0.0005f || t >= maxT) return false;
+    Vector3 h = { o.x + d.x * t, o.y + d.y * t, o.z + d.z * t };
+    if (!StairInBounds(b, h.x, h.z)) return false;
+    if (h.y < b->min.y - 0.02f || h.y > b->max.y + 0.02f) return false;
+    *tOut = t;
+    if (nOut) *nOut = Vector3Normalize((Vector3){ px, 1.0f, pz });
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Ground / collision queries                                                */
+/* ------------------------------------------------------------------------- */
+/* Highest walkable surface (role=floor) at (x,z) not above maxY. */
+float World_GroundY(float x, float z, float maxY, bool *outFound)
+{
+    float best = -1e9f;
+    bool found = false;
+    for (int i = 0; i < s_brushCount; i++) {
+        const Brush *b = &s_brushes[i];
+        if (b->role != ROLE_FLOOR) continue;
+        float y;
+        if (b->kind == BRUSH_BOX) {
+            if (x < b->min.x - 1e-4f || x > b->max.x + 1e-4f || z < b->min.z - 1e-4f || z > b->max.z + 1e-4f) continue;
+            y = b->max.y;
+        } else if (b->kind == BRUSH_STAIRS) {
+            if (!StairInBounds(b, x, z)) continue;
+            y = StairSurfaceY(b, x, z);
+        } else continue;
+        if (y <= maxY + 1e-3f && y > best) { best = y; found = true; }
+    }
+    if (outFound) *outFound = found;
+    return found ? best : -1e9f;
+}
+
+static bool CylinderHitsBox(Vector3 mn, Vector3 mx, float x, float z, float r, float y0, float y1)
+{
+    if (mx.y <= y0 + 1e-4f || mn.y >= y1 - 1e-4f) return false;
+    float qx = x < mn.x ? mn.x : (x > mx.x ? mx.x : x);
+    float qz = z < mn.z ? mn.z : (z > mx.z ? mx.z : z);
+    float dx = x - qx, dz = z - qz;
+    return dx * dx + dz * dz < r * r;
+}
+
+static bool PropOverlapCylinder(const Prop *p, float x, float z, float r, float y0, float y1)
+{
+    if (!p->solid || p->hp == 0.0f) return false;
+    if (p->pos.y + p->size.y <= y0 + 1e-4f || p->pos.y >= y1 - 1e-4f) return false;
+    if (p->round) {
+        float rr = p->size.x * 0.5f + r;
+        float dx = x - p->pos.x, dz = z - p->pos.z;
+        return dx * dx + dz * dz < rr * rr;
+    }
+    Vector3 mn = { p->pos.x - p->size.x * 0.5f, p->pos.y, p->pos.z - p->size.z * 0.5f };
+    Vector3 mx = { p->pos.x + p->size.x * 0.5f, p->pos.y + p->size.y, p->pos.z + p->size.z * 0.5f };
+    return CylinderHitsBox(mn, mx, x, z, r, y0, y1);
+}
+
+bool World_BlockedAt3D(float x, float z, float radius, float y0, float y1)
+{
+    for (int i = 0; i < s_brushCount; i++) {
+        const Brush *b = &s_brushes[i];
+        if (!b->collide || b->kind != BRUSH_BOX) continue;
+        if (CylinderHitsBox(b->min, b->max, x, z, radius, y0, y1)) return true;
+    }
+    for (int i = 0; i < s_doorCount; i++) {
+        const Door *d = &s_doors[i];
+        if (!DoorBlocks(i)) continue;
+        if (CylinderHitsBox(d->mn, d->mx, x, z, radius, y0, y1)) return true;
+    }
+    for (int i = 0; i < g_propCount; i++) {
+        if (PropOverlapCylinder(&g_props[i], x, z, radius, y0, y1)) return true;
+    }
+    return false;
+}
+
+/* 玩家地面移动：单轴尝试。移动后身体区间从新地面的上方开始检查，
+ * 因此较矮的台阶 / 平台（≤ stepUp）不会被当成墙。 */
+static bool TryStepAxis(Vector3 *pos, float nx, float nz, float radius, float bodyHeight, float stepUp)
+{
+    bool found = false;
+    float gy = World_GroundY(nx, nz, pos->y + stepUp + 0.001f, &found);
+    if (!found) return false;
+    if (pos->y - gy > stepUp + 0.55f) return false;   /* 不直接瞬移下大落差 */
+    if (World_BlockedAt3D(nx, nz, radius, gy + 0.04f, gy + bodyHeight)) return false;
+    pos->x = nx; pos->z = nz; pos->y = gy;
+    return true;
+}
+
+bool World_TryStepMove(Vector3 *pos, float dx, float dz, float radius, float bodyHeight, float stepUp)
+{
+    bool moved = false;
+    if (dx != 0.0f && TryStepAxis(pos, pos->x + dx, pos->z, radius, bodyHeight, stepUp)) moved = true;
+    if (dz != 0.0f && TryStepAxis(pos, pos->x, pos->z + dz, radius, bodyHeight, stepUp)) moved = true;
+    return moved;
+}
+
+bool World_AirMove(Vector3 *pos, float dx, float dz, float radius, float bodyHeight)
+{
+    bool moved = false;
+    if (dx != 0.0f) {
+        float nx = pos->x + dx;
+        if (!World_BlockedAt3D(nx, pos->z, radius, pos->y + 0.05f, pos->y + bodyHeight)) { pos->x = nx; moved = true; }
+    }
+    if (dz != 0.0f) {
+        float nz = pos->z + dz;
+        if (!World_BlockedAt3D(pos->x, nz, radius, pos->y + 0.05f, pos->y + bodyHeight)) { pos->z = nz; moved = true; }
+    }
+    return moved;
+}
+
+bool World_MoveActor(Vector3 *pos, float dx, float dz, float radius)
+{
+    /* 敌人始终贴地行走；脚底 y 自动跟随楼梯 / 平台高度。 */
+    return World_TryStepMove(pos, dx, dz, radius, 1.86f, 0.42f);
+}
+
+int World_SurfaceKindAt(float x, float z, float feetY)
+{
+    float best = -1e9f;
+    const char *name = NULL;
+    for (int i = 0; i < s_brushCount; i++) {
+        const Brush *b = &s_brushes[i];
+        if (b->role != ROLE_FLOOR) continue;
+        float y;
+        if (b->kind == BRUSH_BOX) {
+            if (x < b->min.x || x > b->max.x || z < b->min.z || z > b->max.z) continue;
+            y = b->max.y;
+        } else {
+            if (!StairInBounds(b, x, z)) continue;
+            y = StairSurfaceY(b, x, z);
+        }
+        if (y <= feetY + 0.30f && y > best) {
+            best = y;
+            name = b->material >= 0 && b->material < s_materialCount ? s_materials[b->material].name : "";
+        }
+    }
+    if (!name) return 0;
+    if (strstr(name, "wood")) return 1;
+    if (strstr(name, "carpet")) return 2;
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Mesh builder (world vertices with normals + tangents)                     */
+/* ------------------------------------------------------------------------- */
+static void BuilderPush(Builder *b, Vector3 pos, Vector3 n, Vector2 uv, Vector4 tan)
+{
+    if (b->count >= b->cap) {
+        int nc = b->cap ? b->cap * 2 : 512;
+        WorldVertex *nv = (WorldVertex *)realloc(b->v, sizeof(WorldVertex) * (size_t)nc);
+        if (!nv) return;
+        b->v = nv; b->cap = nc;
+    }
+    WorldVertex *v = &b->v[b->count++];
+    v->pos = pos; v->normal = n; v->uv = uv; v->tangent = tan;
+}
+
+/* Quad vertices are given counter-clockwise as seen from the front (raylib culls
+ * back faces): p0 → p1 → p2 → p3. Triangles: 0,1,2 and 0,2,3. */
+static void BuilderQuad(Builder *b, Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector3 n,
+                        Vector2 uv0, Vector2 uv1, Vector2 uv2, Vector2 uv3)
+{
+    Vector3 e1 = Vector3Subtract(p1, p0);
+    Vector3 e2 = Vector3Subtract(p3, p0);
+    float len = Vector3Length(e1);
+    Vector3 T = len > 1e-6f ? Vector3Scale(e1, 1.0f / len) : (Vector3){ 1, 0, 0 };
+    float w = Vector3DotProduct(Vector3CrossProduct(n, T), e2) >= 0.0f ? 1.0f : -1.0f;
+    Vector4 tan = { T.x, T.y, T.z, w };
+    Vector3 p[4] = { p0, p1, p2, p3 };
+    Vector2 uv[4] = { uv0, uv1, uv2, uv3 };
+    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
+    for (int k = 0; k < 6; k++) BuilderPush(b, p[order[k]], n, uv[order[k]], tan);
+}
+
+/* Expand a box into 6 quads with UVs either world-projected (tiling by uvMeters)
+ * or fitted 0..1 per face for uvFit materials (stained glass, doors). */
+static Vector2 BoxUV(int matIdx, Vector3 p, Vector3 n, Vector3 mn, Vector3 mx, float uRep, float vRep)
+{
+    const LevelMaterial *m = &s_materials[matIdx];
+    if (m->uvFit) {
+        if (fabsf(n.y) > 0.5f) {
+            return (Vector2){ (p.x - mn.x) / fmaxf(mx.x - mn.x, 1e-4f) * uRep,
+                              (p.z - mn.z) / fmaxf(mx.z - mn.z, 1e-4f) * vRep };
+        }
+        if (fabsf(n.x) > 0.5f) {
+            return (Vector2){ (p.z - mn.z) / fmaxf(mx.z - mn.z, 1e-4f) * uRep,
+                              (1.0f - (p.y - mn.y) / fmaxf(mx.y - mn.y, 1e-4f)) * vRep };
+        }
+        return (Vector2){ (p.x - mn.x) / fmaxf(mx.x - mn.x, 1e-4f) * uRep,
+                          (1.0f - (p.y - mn.y) / fmaxf(mx.y - mn.y, 1e-4f)) * vRep };
+    }
+    float s = 1.0f / fmaxf(m->uvMeters, 0.05f);
+    if (fabsf(n.y) > 0.5f) return (Vector2){ p.x * s, p.z * s };
+    if (fabsf(n.z) > 0.5f) return (Vector2){ p.x * s, -p.y * s };
+    return (Vector2){ p.z * s, -p.y * s };
+}
+
+static void BuilderBox(Builder *b, int matIdx, Vector3 mn, Vector3 mx, float uRep, float vRep)
+{
+    float x0 = mn.x, x1 = mx.x, y0 = mn.y, y1 = mx.y, z0 = mn.z, z1 = mx.z;
+    Vector3 n;
+    Vector3 p0, p1, p2, p3;
+
+    /* +Y */
+    n = (Vector3){ 0, 1, 0 };
+    p0 = (Vector3){ x0, y1, z1 }; p1 = (Vector3){ x1, y1, z1 }; p2 = (Vector3){ x1, y1, z0 }; p3 = (Vector3){ x0, y1, z0 };
+    BuilderQuad(b, p0, p1, p2, p3, n, BoxUV(matIdx, p0, n, mn, mx, uRep, vRep), BoxUV(matIdx, p1, n, mn, mx, uRep, vRep),
+                BoxUV(matIdx, p2, n, mn, mx, uRep, vRep), BoxUV(matIdx, p3, n, mn, mx, uRep, vRep));
+    /* -Y */
+    n = (Vector3){ 0, -1, 0 };
+    p0 = (Vector3){ x0, y0, z1 }; p1 = (Vector3){ x0, y0, z0 }; p2 = (Vector3){ x1, y0, z0 }; p3 = (Vector3){ x1, y0, z1 };
+    BuilderQuad(b, p0, p1, p2, p3, n, BoxUV(matIdx, p0, n, mn, mx, uRep, vRep), BoxUV(matIdx, p1, n, mn, mx, uRep, vRep),
+                BoxUV(matIdx, p2, n, mn, mx, uRep, vRep), BoxUV(matIdx, p3, n, mn, mx, uRep, vRep));
+    /* -Z */
+    n = (Vector3){ 0, 0, -1 };
+    p0 = (Vector3){ x1, y0, z0 }; p1 = (Vector3){ x0, y0, z0 }; p2 = (Vector3){ x0, y1, z0 }; p3 = (Vector3){ x1, y1, z0 };
+    BuilderQuad(b, p0, p1, p2, p3, n, BoxUV(matIdx, p0, n, mn, mx, uRep, vRep), BoxUV(matIdx, p1, n, mn, mx, uRep, vRep),
+                BoxUV(matIdx, p2, n, mn, mx, uRep, vRep), BoxUV(matIdx, p3, n, mn, mx, uRep, vRep));
+    /* +Z */
+    n = (Vector3){ 0, 0, 1 };
+    p0 = (Vector3){ x0, y0, z1 }; p1 = (Vector3){ x1, y0, z1 }; p2 = (Vector3){ x1, y1, z1 }; p3 = (Vector3){ x0, y1, z1 };
+    BuilderQuad(b, p0, p1, p2, p3, n, BoxUV(matIdx, p0, n, mn, mx, uRep, vRep), BoxUV(matIdx, p1, n, mn, mx, uRep, vRep),
+                BoxUV(matIdx, p2, n, mn, mx, uRep, vRep), BoxUV(matIdx, p3, n, mn, mx, uRep, vRep));
+    /* -X */
+    n = (Vector3){ -1, 0, 0 };
+    p0 = (Vector3){ x0, y0, z0 }; p1 = (Vector3){ x0, y0, z1 }; p2 = (Vector3){ x0, y1, z1 }; p3 = (Vector3){ x0, y1, z0 };
+    BuilderQuad(b, p0, p1, p2, p3, n, BoxUV(matIdx, p0, n, mn, mx, uRep, vRep), BoxUV(matIdx, p1, n, mn, mx, uRep, vRep),
+                BoxUV(matIdx, p2, n, mn, mx, uRep, vRep), BoxUV(matIdx, p3, n, mn, mx, uRep, vRep));
+    /* +X */
+    n = (Vector3){ 1, 0, 0 };
+    p0 = (Vector3){ x1, y0, z1 }; p1 = (Vector3){ x1, y0, z0 }; p2 = (Vector3){ x1, y1, z0 }; p3 = (Vector3){ x1, y1, z1 };
+    BuilderQuad(b, p0, p1, p2, p3, n, BoxUV(matIdx, p0, n, mn, mx, uRep, vRep), BoxUV(matIdx, p1, n, mn, mx, uRep, vRep),
+                BoxUV(matIdx, p2, n, mn, mx, uRep, vRep), BoxUV(matIdx, p3, n, mn, mx, uRep, vRep));
+}
+
+static void BuilderStairs(Builder *b, const Brush *br)
+{
+    int n = br->steps > 0 ? br->steps : 1;
+    float x0 = br->min.x, x1 = br->max.x, z0 = br->min.z, z1 = br->max.z;
+    float ylo = br->min.y, rise = (br->max.y - br->min.y) / (float)n;
+    for (int k = 0; k < n; k++) {
+        float top = ylo + (float)(k + 1) * rise;
+        Vector3 mn, mx;
+        switch (br->highSide) {
+            case HIGH_NORTH: {
+                float run = (z1 - z0) / (float)n;
+                mn = (Vector3){ x0, ylo, z1 - (float)(k + 1) * run };
+                mx = (Vector3){ x1, top, z1 - (float)k * run };
+                break;
+            }
+            case HIGH_SOUTH: {
+                float run = (z1 - z0) / (float)n;
+                mn = (Vector3){ x0, ylo, z0 + (float)k * run };
+                mx = (Vector3){ x1, top, z0 + (float)(k + 1) * run };
+                break;
+            }
+            case HIGH_EAST: {
+                float run = (x1 - x0) / (float)n;
+                mn = (Vector3){ x0 + (float)k * run, ylo, z0 };
+                mx = (Vector3){ x0 + (float)(k + 1) * run, top, z1 };
+                break;
+            }
+            default: { /* HIGH_WEST */
+                float run = (x1 - x0) / (float)n;
+                mn = (Vector3){ x1 - (float)(k + 1) * run, ylo, z0 };
+                mx = (Vector3){ x1 - (float)k * run, top, z1 };
+                break;
+            }
+        }
+        BuilderBox(b, br->material, mn, mx, 1.0f, 1.0f);
+    }
+}
+
+/* Convert a Builder into an uploaded raylib Mesh (takes ownership of data). */
+static Mesh BuilderToMesh(Builder *b)
+{
+    Mesh m;
+    memset(&m, 0, sizeof(m));
+    if (b->count == 0) return m;
+    int vc = b->count;
+    m.vertexCount = vc;
+    m.triangleCount = vc / 3;
+    m.vertices = (float *)MemAlloc(sizeof(float) * 3 * (size_t)vc);
+    m.normals = (float *)MemAlloc(sizeof(float) * 3 * (size_t)vc);
+    m.texcoords = (float *)MemAlloc(sizeof(float) * 2 * (size_t)vc);
+    m.tangents = (float *)MemAlloc(sizeof(float) * 4 * (size_t)vc);
+    for (int i = 0; i < vc; i++) {
+        const WorldVertex *v = &b->v[i];
+        m.vertices[i * 3 + 0] = v->pos.x; m.vertices[i * 3 + 1] = v->pos.y; m.vertices[i * 3 + 2] = v->pos.z;
+        m.normals[i * 3 + 0] = v->normal.x; m.normals[i * 3 + 1] = v->normal.y; m.normals[i * 3 + 2] = v->normal.z;
+        m.texcoords[i * 2 + 0] = v->uv.x; m.texcoords[i * 2 + 1] = v->uv.y;
+        m.tangents[i * 4 + 0] = v->tangent.x; m.tangents[i * 4 + 1] = v->tangent.y;
+        m.tangents[i * 4 + 2] = v->tangent.z; m.tangents[i * 4 + 3] = v->tangent.w;
+    }
+    UploadMesh(&m, false);
+    return m;
+}
+
+/* ------------------------------------------------------------------------- */
+/* GPU resources: material objects, static world meshes, door meshes         */
+/* ------------------------------------------------------------------------- */
+static void FreeWorldGpu(void)
+{
+    for (int i = 0; i < s_materialCount; i++) {
+        if (s_gpu[i].hasMesh) { UnloadMesh(s_gpu[i].mesh); s_gpu[i].hasMesh = false; }
+        if (s_gpu[i].init) {
+            /* Do NOT UnloadMaterial: it would unload g_texWorld/g_texNormal which are
+             * owned by assets.c and shared across reloads. Just release the maps array. */
+            free(s_gpu[i].world.maps);
+            free(s_gpu[i].prop.maps);
+            memset(&s_gpu[i].world, 0, sizeof(Material));
+            memset(&s_gpu[i].prop, 0, sizeof(Material));
+            s_gpu[i].init = false;
+        }
+    }
+    for (int i = 0; i < s_doorCount; i++) {
+        if (s_doors[i].hasLeaf) { UnloadMesh(s_doors[i].leafMesh); s_doors[i].hasLeaf = false; }
+        if (s_doors[i].hasSlab) { UnloadMesh(s_doors[i].slabMesh); s_doors[i].hasSlab = false; }
+    }
+}
+
+static void BuildDoorMeshes(void)
+{
+    for (int i = 0; i < s_doorCount; i++) {
+        Door *d = &s_doors[i];
+        if (d->material < 0 || d->material >= s_materialCount) continue;
+        Builder b;
+        memset(&b, 0, sizeof(b));
+        if (d->kind == 0) {
+            /* Local leaf: hinge on the Y axis at origin, thickness along local X,
+             * leaf width along local +Z, bottom at y = 0. The closed pose maps
+             * local +Z onto the wall direction via the draw transform. */
+            float dx = d->mx.x - d->mn.x, dz = d->mx.z - d->mn.z;
+            float h = d->mx.y - d->mn.y;
+            float halfW, thick;
+            if (dx >= dz) { halfW = dx * 0.5f; thick = dz; }
+            else { halfW = dz * 0.5f; thick = dx; }
+            halfW = fmaxf(halfW - 0.01f, 0.05f);
+            thick = fmaxf(thick, 0.05f);
+            BuilderBox(&b, d->material, (Vector3){ -thick * 0.5f, 0.0f, 0.0f },
+                       (Vector3){ thick * 0.5f, h, halfW }, 1.0f, 1.0f);
+            d->leafMesh = BuilderToMesh(&b);
+            d->hasLeaf = b.count > 0;
+        } else {
+            float w = d->mx.x - d->mn.x, h = d->mx.y - d->mn.y;
+            float uRep = fmaxf(w / 2.2f, 1.0f);
+            BuilderBox(&b, d->material, d->mn, d->mx, uRep, 1.0f);
+            d->slabMesh = BuilderToMesh(&b);
+            d->hasSlab = b.count > 0;
+        }
+        free(b.v);
+    }
+}
+
+static void InitMaterialGpu(int i)
+{
+    MatGpu *g = &s_gpu[i];
+    const LevelMaterial *m = &s_materials[i];
+    g->init = true;
+    g->world = LoadMaterialDefault();
+    g->world.shader = g_worldShader;
+    g->world.maps[MATERIAL_MAP_DIFFUSE].texture = g_texWorld[m->tex];
+    g->world.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+    g->world.maps[MATERIAL_MAP_NORMAL].texture = g_texNormal[m->tex];
+    g->prop = LoadMaterialDefault();
+    g->prop.shader = g_propShader;
+    g->prop.maps[MATERIAL_MAP_DIFFUSE].texture = g_texWorld[m->tex];
+    g->prop.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+    g->prop.maps[MATERIAL_MAP_NORMAL].texture = g_texNormal[m->tex];
+}
+
+static void BuildWorldGpu(void)
+{
+    Builder *builders = (Builder *)calloc((size_t)s_materialCount, sizeof(Builder));
+    if (!builders) return;
+    for (int i = 0; i < s_brushCount; i++) {
+        const Brush *b = &s_brushes[i];
+        if (b->material < 0 || b->material >= s_materialCount) continue;
+        if (b->kind == BRUSH_BOX) BuilderBox(&builders[b->material], b->material, b->min, b->max, 1.0f, 1.0f);
+        else BuilderStairs(&builders[b->material], b);
+    }
+    int totalVerts = 0;
+    for (int i = 0; i < s_materialCount; i++) {
+        InitMaterialGpu(i);
+        if (builders[i].count > 0) {
+            s_gpu[i].mesh = BuilderToMesh(&builders[i]);
+            s_gpu[i].hasMesh = true;
+            totalVerts += builders[i].count;
+        }
+        free(builders[i].v);
+    }
+    free(builders);
+    BuildDoorMeshes();
+    TraceLog(LOG_INFO, "World meshes built: %d materials, %d vertices", s_materialCount, totalVerts);
+}
+
+/* ------------------------------------------------------------------------- */
+/* JSON level loader                                                         */
+/* ------------------------------------------------------------------------- */
+static int RoleFromName(const char *s)
+{
+    if (strcmp(s, "floor") == 0) return ROLE_FLOOR;
+    if (strcmp(s, "ceiling") == 0) return ROLE_CEILING;
+    if (strcmp(s, "trim") == 0) return ROLE_TRIM;
+    return ROLE_SOLID;
+}
+
+static int HighSideFromName(const char *s)
+{
+    if (strcmp(s, "south") == 0) return HIGH_SOUTH;
+    if (strcmp(s, "west") == 0) return HIGH_WEST;
+    if (strcmp(s, "east") == 0) return HIGH_EAST;
+    return HIGH_NORTH;
+}
+
+static PickupKind PickupKindFromName(const char *s)
+{
+    if (strcmp(s, "health_s") == 0) return PICKUP_HEALTH_S;
+    if (strcmp(s, "health_l") == 0) return PICKUP_HEALTH_L;
+    if (strcmp(s, "armor") == 0) return PICKUP_ARMOR;
+    if (strcmp(s, "ammo_bullets") == 0) return PICKUP_AMMO_BULLETS;
+    if (strcmp(s, "ammo_shells") == 0) return PICKUP_AMMO_SHELLS;
+    if (strcmp(s, "ammo_smg") == 0) return PICKUP_AMMO_SMG;
+    if (strcmp(s, "weapon_shotgun") == 0) return PICKUP_WEAPON_SHOTGUN;
+    if (strcmp(s, "weapon_smg") == 0) return PICKUP_WEAPON_SMG;
+    return PICKUP_SIGIL;
+}
+
+static EnemyType EnemyTypeFromName(const char *s)
+{
+    if (strcmp(s, "elite") == 0) return ENEMY_ELITE;
+    if (strcmp(s, "inquisitor") == 0) return ENEMY_INQUISITOR;
+    return ENEMY_GUARD;
+}
+
+static int MaterialDamageClass(const char *name)
+{
+    if (strstr(name, "barrel")) return PROP_MAT_METAL;
+    if (strstr(name, "wood") || strstr(name, "crate")) return PROP_MAT_WOOD;
+    return PROP_MAT_STONE;
+}
+
+static void LoadAtmosphere(const JsonValue *root)
+{
+    const JsonValue *a = Json_Get(root, "atmosphere");
+    if (!a) return;
+    float v[3];
+    if (Json_NumArray(Json_Get(a, "ambientSky"), v, 3) == 3) { s_atmo.ambientSky[0] = v[0]; s_atmo.ambientSky[1] = v[1]; s_atmo.ambientSky[2] = v[2]; }
+    if (Json_NumArray(Json_Get(a, "ambientGround"), v, 3) == 3) { s_atmo.ambientGround[0] = v[0]; s_atmo.ambientGround[1] = v[1]; s_atmo.ambientGround[2] = v[2]; }
+    if (Json_NumArray(Json_Get(a, "fogColor"), v, 3) == 3) { s_atmo.fogColor[0] = v[0]; s_atmo.fogColor[1] = v[1]; s_atmo.fogColor[2] = v[2]; }
+    s_atmo.fogStart = (float)Json_Num(Json_Get(a, "fogStart"), s_atmo.fogStart);
+    s_atmo.fogEnd = (float)Json_Num(Json_Get(a, "fogEnd"), s_atmo.fogEnd);
+    s_atmo.fogDensity = (float)Json_Num(Json_Get(a, "fogDensity"), s_atmo.fogDensity);
+    s_atmo.exposure = (float)Json_Num(Json_Get(a, "exposure"), s_atmo.exposure);
+}
+
+static void LoadMaterialDefs(const JsonValue *root)
+{
+    const JsonValue *mats = Json_Get(root, "materials");
+    int n = Json_Count(mats);
+    for (int i = 0; i < n && s_materialCount < MAX_LEVEL_MATERIALS; i++) {
+        const char *name = Json_KeyAt(mats, i);
+        const JsonValue *m = Json_ValAt(mats, i);
+        LevelMaterial *lm = &s_materials[s_materialCount];
+        memset(lm, 0, sizeof(*lm));
+        snprintf(lm->name, sizeof(lm->name), "%s", name ? name : "unnamed");
+        lm->tex = TexIdFromName(Json_Str(Json_Get(m, "texture"), "wall_stone"));
+        if (lm->tex < 0) lm->tex = TEX_WALL_STONE;
+        lm->roughness = (float)Json_Num(Json_Get(m, "roughness"), 0.82);
+        lm->metalness = (float)Json_Num(Json_Get(m, "metalness"), 0.0);
+        lm->normalStrength = (float)Json_Num(Json_Get(m, "normalStrength"), 0.0);
+        lm->uvMeters = (float)Json_Num(Json_Get(m, "uvMeters"), 2.2);
+        lm->emissive = (float)Json_Num(Json_Get(m, "emissive"), 0.0);
+        lm->uvFit = Json_Bool(Json_Get(m, "uvFit"), 0) != 0;
+        float tint[3] = { 1.0f, 1.0f, 1.0f };
+        Json_NumArray(Json_Get(m, "tint"), tint, 3);
+        lm->tint[0] = tint[0]; lm->tint[1] = tint[1]; lm->tint[2] = tint[2];
+        s_materialCount++;
+    }
+}
+
+static void LoadBrushes(const JsonValue *root)
+{
+    const JsonValue *arr = Json_Get(root, "brushes");
+    int n = Json_Count(arr);
+    for (int i = 0; i < n && s_brushCount < MAX_BRUSHES; i++) {
+        const JsonValue *o = Json_At(arr, i);
+        Brush *b = &s_brushes[s_brushCount];
+        memset(b, 0, sizeof(*b));
+        const char *type = Json_Str(Json_Get(o, "type"), "box");
+        b->kind = strcmp(type, "stairs") == 0 ? BRUSH_STAIRS : BRUSH_BOX;
+        b->role = RoleFromName(Json_Str(Json_Get(o, "role"), "solid"));
+        b->min = Vec3FromJson(Json_Get(o, "min"), (Vector3){ 0, 0, 0 });
+        b->max = Vec3FromJson(Json_Get(o, "max"), (Vector3){ 1, 1, 1 });
+        int mat = FindMaterial(Json_Str(Json_Get(o, "material"), "wall_stone"));
+        b->material = mat >= 0 ? mat : 0;
+        if (b->kind == BRUSH_BOX && b->max.x < b->min.x) { float t = b->min.x; b->min.x = b->max.x; b->max.x = t; }
+        if (b->kind == BRUSH_BOX && b->max.y < b->min.y) { float t = b->min.y; b->min.y = b->max.y; b->max.y = t; }
+        if (b->kind == BRUSH_BOX && b->max.z < b->min.z) { float t = b->min.z; b->min.z = b->max.z; b->max.z = t; }
+        b->steps = (int)Json_Num(Json_Get(o, "steps"), 12);
+        if (b->steps < 1) b->steps = 1;
+        b->highSide = HighSideFromName(Json_Str(Json_Get(o, "highSide"), "north"));
+        b->collide = Json_Bool(Json_Get(o, "collide"), b->role != ROLE_TRIM ? 1 : 0) != 0;
+        snprintf(b->group, sizeof(b->group), "%s", Json_Str(Json_Get(o, "group"), ""));
+        s_brushCount++;
+    }
+}
+
+static void LoadDoors(const JsonValue *root)
+{
+    const JsonValue *arr = Json_Get(root, "doors");
+    int n = Json_Count(arr);
+    for (int i = 0; i < n && s_doorCount < MAX_DOORS; i++) {
+        const JsonValue *o = Json_At(arr, i);
+        Door *d = &s_doors[s_doorCount];
+        memset(d, 0, sizeof(*d));
+        snprintf(d->id, sizeof(d->id), "%s", Json_Str(Json_Get(o, "id"), "door"));
+        snprintf(d->label, sizeof(d->label), "%s", Json_Str(Json_Get(o, "label"), "门"));
+        const char *kind = Json_Str(Json_Get(o, "kind"), "wood");
+        d->kind = strcmp(kind, "gate") == 0 ? 1 : (strcmp(kind, "secret") == 0 ? 2 : 0);
+        d->mn = Vec3FromJson(Json_Get(o, "min"), (Vector3){ 0, 0, 0 });
+        d->mx = Vec3FromJson(Json_Get(o, "max"), (Vector3){ 1, 1, 1 });
+        int mat = FindMaterial(Json_Str(Json_Get(o, "material"), d->kind == 0 ? "door_wood" : "door_gate"));
+        d->material = mat >= 0 ? mat : 0;
+        d->swing = (float)Json_Num(Json_Get(o, "swing"), 1.0);
+        d->rise = (float)Json_Num(Json_Get(o, "rise"), d->mx.y - d->mn.y);
+        float seconds = (float)Json_Num(Json_Get(o, "openSeconds"), d->kind == 1 ? 1.8 : 0.9);
+        d->speed = 1.0f / fmaxf(seconds, 0.05f);
+        const JsonValue *nc = Json_Get(o, "navCells");
+        for (int k = 0; k < Json_Count(nc) && d->navCount < MAX_DOOR_NAV_CELLS; k++) {
+            float f[2];
+            if (Json_NumArray(Json_At(nc, k), f, 2) == 2) {
+                d->navCells[d->navCount][0] = (int)f[0];
+                d->navCells[d->navCount][1] = (int)f[1];
+                d->navCount++;
+            }
+        }
+        s_doorCount++;
+    }
+}
+
+static void LoadLights(const JsonValue *root)
+{
+    const JsonValue *arr = Json_Get(root, "lights");
+    int n = Json_Count(arr);
+    for (int i = 0; i < n && g_worldLightCount < MAX_WORLD_LIGHTS; i++) {
+        const JsonValue *o = Json_At(arr, i);
+        const char *style = Json_Str(Json_Get(o, "style"), "fill");
+        Vector3 pos = Vec3FromJson(Json_Get(o, "pos"), (Vector3){ 0, 1.5f, 0 });
+        float scale = (float)Json_Num(Json_Get(o, "scale"), 1.0);
+        float c[3] = { 1.0f, 0.8f, 0.6f };
+        Json_NumArray(Json_Get(o, "color"), c, 3);
+        bool isBrazier = strcmp(style, "brazier") == 0;
+        bool isSconce = strcmp(style, "sconce") == 0;
+        Vector3 lightPos = pos;
+        if (isSconce || isBrazier) {
+            float off = (isBrazier ? 1.15f : 0.95f) * scale;
+            lightPos.y += off;
+            if (g_torchCount < MAX_TORCHES) {
+                Torch *t = &g_torches[g_torchCount];
+                t->pos = pos; t->scale = scale; t->brazier = isBrazier;
+                t->seed = g_torchCount * 1.73f;
+                g_torchCount++;
+            }
+        }
+        WorldLight *L = &g_worldLights[g_worldLightCount];
+        L->pos = lightPos;
+        L->color = (Vector3){ c[0], c[1], c[2] };
+        L->radius = (float)Json_Num(Json_Get(o, "radius"), 8.0);
+        L->intensity = (float)Json_Num(Json_Get(o, "intensity"), 1.0);
+        L->flicker = (float)Json_Num(Json_Get(o, "flicker"), 0.0);
+        L->seed = (float)i * 1.618f + 0.37f;
+        L->current = L->intensity;
+        g_worldLightCount++;
+    }
+}
+
+static void LoadProps(const JsonValue *root)
+{
+    const JsonValue *arr = Json_Get(root, "props");
+    int n = Json_Count(arr);
+    for (int i = 0; i < n && s_propDefCount < MAX_PROP_DEFS; i++) {
+        const JsonValue *o = Json_At(arr, i);
+        const char *kind = Json_Str(Json_Get(o, "kind"), "block");
+        PropDef *pd = &s_propDefs[s_propDefCount];
+        memset(pd, 0, sizeof(*pd));
+        pd->pos = Vec3FromJson(Json_Get(o, "pos"), (Vector3){ 0, 0, 0 });
+        pd->size = Vec3FromJson(Json_Get(o, "size"), (Vector3){ 1, 1, 1 });
+        pd->hp = -1.0f;
+        pd->loot = 0;
+        if (strcmp(kind, "crate") == 0) {
+            pd->kind = 1;
+            int mat = FindMaterial(Json_Str(Json_Get(o, "material"), "crate"));
+            pd->material = mat >= 0 ? mat : FindMaterial("crate");
+            pd->solid = true; pd->round = false;
+            pd->tint = TintFromJson(Json_Get(o, "tint"), (Color){ 236, 228, 216, 255 });
+            pd->hp = 40.0f; pd->mat = PROP_MAT_WOOD; pd->loot = 1;
+        } else if (strcmp(kind, "barrel") == 0) {
+            pd->kind = 2;
+            int mat = FindMaterial(Json_Str(Json_Get(o, "material"), "barrel"));
+            pd->material = mat >= 0 ? mat : FindMaterial("barrel");
+            pd->solid = true; pd->round = true;
+            pd->tint = TintFromJson(Json_Get(o, "tint"), (Color){ 226, 226, 232, 255 });
+            pd->hp = 32.0f; pd->mat = PROP_MAT_METAL; pd->loot = 2;
+        } else if (strcmp(kind, "bench") == 0) {
+            pd->kind = 3;
+            int mat = FindMaterial(Json_Str(Json_Get(o, "material"), "floor_wood_dark"));
+            pd->material = mat >= 0 ? mat : 0;
+            pd->solid = true; pd->round = false;
+            pd->tint = TintFromJson(Json_Get(o, "tint"), (Color){ 214, 196, 172, 255 });
+            pd->hp = 70.0f; pd->mat = PROP_MAT_WOOD; pd->loot = 3;
+        } else {
+            pd->kind = 0;
+            int mat = FindMaterial(Json_Str(Json_Get(o, "material"), "floor_step"));
+            pd->material = mat >= 0 ? mat : 0;
+            pd->solid = Json_Bool(Json_Get(o, "solid"), 1) != 0;
+            pd->round = Json_Bool(Json_Get(o, "round"), 0) != 0;
+            pd->tint = TintFromJson(Json_Get(o, "tint"), WHITE);
+            pd->mat = MaterialDamageClass(s_materials[pd->material].name);
+        }
+        if (pd->material < 0) pd->material = 0;
+        s_propDefCount++;
+    }
+}
+
+static void LoadPickupDefs(const JsonValue *root)
+{
+    const JsonValue *arr = Json_Get(root, "pickups");
+    int n = Json_Count(arr);
+    for (int i = 0; i < n && s_pickupDefCount < MAX_PICKUP_DEFS; i++) {
+        const JsonValue *o = Json_At(arr, i);
+        PickupDef *pd = &s_pickupDefs[s_pickupDefCount++];
+        pd->kind = PickupKindFromName(Json_Str(Json_Get(o, "kind"), "health_s"));
+        pd->pos = Vec3FromJson(Json_Get(o, "pos"), (Vector3){ 0, 0, 0 });
+    }
+}
+
+static void LoadEnemyDefs(const JsonValue *root)
+{
+    const JsonValue *arr = Json_Get(root, "enemies");
+    int n = Json_Count(arr);
+    for (int i = 0; i < n && s_enemyDefCount < MAX_ENEMY_SPAWNS; i++) {
+        const JsonValue *o = Json_At(arr, i);
+        EnemySpawnDef *ed = &s_enemyDefs[s_enemyDefCount++];
+        ed->type = EnemyTypeFromName(Json_Str(Json_Get(o, "type"), "guard"));
+        ed->pos = Vec3FromJson(Json_Get(o, "pos"), (Vector3){ 0, 0, 0 });
+        ed->yawDeg = (float)Json_Num(Json_Get(o, "yawDeg"), 0.0);
+    }
+}
+
+static void LoadZonesAndLandmarks(const JsonValue *root)
+{
+    const JsonValue *zones = Json_Get(root, "zones");
+    int zn = Json_Count(zones);
+    for (int i = 0; i < zn && s_zoneCount < MAX_ZONES; i++) {
+        const JsonValue *o = Json_At(zones, i);
+        ZoneDef *z = &s_zones[s_zoneCount++];
+        memset(z, 0, sizeof(*z));
+        snprintf(z->name, sizeof(z->name), "%s", Json_Str(Json_Get(o, "name"), ""));
+        Vector3 mn = Vec3FromJson(Json_Get(o, "min"), (Vector3){ 0, 0, 0 });
+        Vector3 mx = Vec3FromJson(Json_Get(o, "max"), (Vector3){ 0, 0, 0 });
+        z->minX = mn.x; z->minZ = mn.z; z->maxX = mx.x; z->maxZ = mx.z;
+    }
+    const JsonValue *lm = Json_Get(root, "landmarks");
+    int ln = Json_Count(lm);
+    for (int i = 0; i < ln && s_landmarkCount < MAX_LANDMARKS; i++) {
+        const JsonValue *o = Json_At(lm, i);
+        LandmarkDef *l = &s_landmarks[s_landmarkCount++];
+        memset(l, 0, sizeof(*l));
+        const char *kind = Json_Str(Json_Get(o, "kind"), "banner");
+        l->kind = strcmp(kind, "portal") == 0 ? LANDMARK_PORTAL : LANDMARK_BANNER;
+        l->pos = Vec3FromJson(Json_Get(o, "pos"), (Vector3){ 0, 0, 0 });
+        float sz[2] = { 1, 1 };
+        Json_NumArray(Json_Get(o, "size"), sz, 2);
+        l->w = sz[0]; l->h = sz[1];
+        l->trigger = Vec3FromJson(Json_Get(o, "trigger"), l->pos);
+        l->triggerRadius = (float)Json_Num(Json_Get(o, "triggerRadius"), 1.0);
+    }
+}
+
+bool World_LoadLevel(const char *path)
+{
+    long size = 0;
+    char *text = Json_ReadFile(path, &size);
+    if (!text) {
+        TraceLog(LOG_ERROR, "Level: cannot read %s", path);
+        return false;
+    }
+    JsonValue *root = Json_Parse(text);
+    free(text);
+    if (!root) {
+        TraceLog(LOG_ERROR, "Level: JSON parse error in %s", path);
+        return false;
+    }
+    const char *format = Json_Str(Json_Get(root, "format"), "");
+    if (strcmp(format, "obsidian-keep-level") != 0 || (int)Json_Num(Json_Get(root, "version"), 0) != 2) {
+        TraceLog(LOG_WARNING, "Level: unexpected format/version in %s", path);
+    }
+
+    FreeWorldGpu();
+    s_materialCount = 0;
+    s_brushCount = 0;
+    s_doorCount = 0;
+    s_zoneCount = 0;
+    s_landmarkCount = 0;
+    s_propDefCount = 0;
+    s_pickupDefCount = 0;
+    s_enemyDefCount = 0;
+    g_worldLightCount = 0;
+    g_torchCount = 0;
+    s_levelLoaded = false;
+
+    LoadAtmosphere(root);
+    LoadMaterialDefs(root);
+    LoadBrushes(root);
+    LoadDoors(root);
+    LoadLights(root);
+    LoadProps(root);
+    LoadPickupDefs(root);
+    LoadEnemyDefs(root);
+    LoadZonesAndLandmarks(root);
+
+    const JsonValue *sp = Json_Get(root, "spawn");
+    s_spawnPos = Vec3FromJson(Json_Get(sp, "pos"), (Vector3){ 42.9f, 0.0f, 70.84f });
+    s_spawnYaw = (float)Json_Num(Json_Get(sp, "yawDeg"), 0.0) * DEG2RAD;
+
+    Json_Free(root);
+
+    if (s_materialCount == 0 || s_brushCount == 0) {
+        TraceLog(LOG_ERROR, "Level: empty level data in %s", path);
+        return false;
+    }
+
+    BuildWorldGpu();
+    World_RebuildNav();
+    s_levelLoaded = true;
+    TraceLog(LOG_INFO, "Level loaded: %d materials, %d brushes, %d doors, %d lights, %d prop defs, %d pickups, %d enemies",
+             s_materialCount, s_brushCount, s_doorCount, g_worldLightCount, s_propDefCount, s_pickupDefCount, s_enemyDefCount);
+    return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Navigation grid (BFS only) — derived from geometry + doors + props        */
+/* ------------------------------------------------------------------------- */
 bool World_InBounds(int cx, int cy)
 {
     return cx >= 0 && cy >= 0 && cx < MAP_W && cy < MAP_H;
 }
 
-/* World_Cell —— 取格字符；越界一律当作实墙 '#'（便于射线 / 寻路越界即阻挡） */
-char World_Cell(int cx, int cy)
-{
-    if (!World_InBounds(cx, cy)) return '#';
-    return g_map[cy][cx];
-}
-
-/*
- * World_IsFloorChar —— 判断字符是否为可行走地板。
- * 共 8 种：'.' 鹅卵石（唯一露天）、',' 大厅石板、'_' 木地板、'w' 深木地板、
- * ';' 礼拜堂石砖、':' 圣所铺地、'r' 红地毯、'=' 石阶。
- */
-bool World_IsFloorChar(char c)
-{
-    return c == '.' || c == ',' || c == '_' || c == 'w' || c == ';' || c == ':' || c == 'r' || c == '=';
-}
-
-/* World_IsWallChar —— 是否为墙体 / 门 / 铁闸 / 窗 / 密墙字符（非地板的实体格） */
-bool World_IsWallChar(char c)
-{
-    return c == '#' || c == 'H' || c == 'B' || c == 'C' || c == 'K' || c == 'W' || c == 'D' || c == 'X' || c == 'S';
-}
-
-/*
- * World_IsOutdoorCell —— 该格是否露天（只有 '.' 算露天，不生成天花板、用夜空环境光）。
- * 历史说明：旧地图里 ',' 曾算室外，新地图中 ',' 是带顶的圆厅石板地，故只保留 '.'。
- */
-bool World_IsOutdoorCell(int cx, int cy)
-{
-    char c = World_Cell(cx, cy);
-    /* Only '.' is open to the night sky; ',' is the roofed cobbled great hall. */
-    return c == '.';
-}
-
-/* World_CellBlocks —— 该格当前是否阻挡移动 / 子弹（非地板字符即阻挡；已开的门已改写为地板） */
-bool World_CellBlocks(int cx, int cy)
-{
-    if (!World_InBounds(cx, cy)) return true;
-    return !World_IsFloorChar(g_map[cy][cx]);
-}
-
-/* World_NavBlocked —— 寻路阻挡查询（s_navBlocked 由 World_RebuildNav 生成；越界视为阻挡） */
 bool World_NavBlocked(int cx, int cy)
 {
     if (!World_InBounds(cx, cy)) return true;
     return s_navBlocked[cx][cy];
 }
 
-/* World_FloorTexChar —— 地板字符 → 贴图编号（WorldTexId）；未识别字符回退到鹅卵石 */
-int World_FloorTexChar(char c)
-{
-    switch (c) {
-        case '.': return TEX_FLOOR_COBBLE;
-        case ',': return TEX_FLOOR_FLAG;
-        case '_': return TEX_FLOOR_WOOD;
-        case 'w': return TEX_FLOOR_WOOD_DARK;
-        case ';': return TEX_FLOOR_TILE;
-        case ':': return TEX_FLOOR_CRYPT;
-        case 'r': return TEX_FLOOR_CARPET;
-        case '=': return TEX_FLOOR_STEP;
-        default: return TEX_FLOOR_COBBLE;
-    }
-}
-
-/* World_CeilTexForFloor —— 地板字符 → 天花板贴图：木地板（_ / w）配木顶，其余配石顶 */
-int World_CeilTexForFloor(char c)
-{
-    return (c == '_' || c == 'w') ? TEX_CEIL_WOOD : TEX_CEIL_STONE;
-}
-
-/* WallTexChar —— 墙体字符 → 贴图编号（# 石墙 / H 粗石 / B 红砖 / C 深墙 / K 黑曜岩 / W 彩窗 / D 木门 / X 铁闸 / S 密墙） */
-static int WallTexChar(char c)
-{
-    switch (c) {
-        case '#': return TEX_WALL_STONE;
-        case 'H': return TEX_WALL_STONE_ROUGH;
-        case 'B': return TEX_WALL_BRICK;
-        case 'C': return TEX_WALL_DARK;
-        case 'K': return TEX_WALL_CURSED;
-        case 'S': return TEX_WALL_SECRET;
-        case 'W': return TEX_WALL_WINDOW;
-        case 'D': return TEX_DOOR_WOOD;
-        case 'X': return TEX_DOOR_GATE;
-        default: return TEX_WALL_STONE;
-    }
-}
-
-/*
- * ChooseDoorFloor —— 为门格挑选"打开后应变成的地板字符"。
- * 规则：优先继承四邻中最近的室内地板材质（_ w ; : r =），这样门洞与所在房间地面一致
- * 且带天花板；否则继承 ',' 或 '.'（室外 / 大厅）；都没有则默认 '_'。
- * 调用者：World_LoadMap()（一次性写入 g_doorFloor[x][y]）。
- */
-static char ChooseDoorFloor(int cx, int cy)
-{
-    /* Prefer indoor floors so doors inherit a ceiling; otherwise outdoor path. */
-    static const int dx[4] = { 0, 1, 0, -1 };
-    static const int dz[4] = { -1, 0, 1, 0 };
-    for (int i = 0; i < 4; i++) {
-        int nx = cx + dx[i], ny = cy + dz[i];
-        char c = World_Cell(nx, ny);
-        if (c == '_' || c == 'w' || c == ';' || c == ':' || c == 'r' || c == '=') {
-            /* doors into the courtyard should use flagstone if both sides are doors */
-            return c;
-        }
-    }
-    for (int i = 0; i < 4; i++) {
-        int nx = cx + dx[i], ny = cy + dz[i];
-        char c = World_Cell(nx, ny);
-        if (c == ',' || c == '.') return c;
-    }
-    return '_';
-}
-
-/*
- * World_LoadMap —— 读取字符地图文件并初始化门状态。
- *
- * 解析规则：逐行读入，去掉 \r\n；不足 40 列用 '#' 补齐，超过 40 列截断；必须正好 36 行。
- * 读取成功后遍历所有格：清零 g_doorOpen / g_doorFloor；遇到 'D' 'X' 'S' 时用
- * ChooseDoorFloor 记录打开后的地板字符；最后调用 World_RebuildNav() 建寻路阻挡表。
- * 参数：path 相对 resources/ 的路径（"maps/castle.map"）。
- * 返回：false = 打不开或行数不对（调用方 Level_ReloadLayoutAndSpawn 会记录错误）。
- * 调用者：Level_ReloadLayoutAndSpawn()（每次开始 / 重开一局都会调用）。
- */
-bool World_LoadMap(const char *path)
-{
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        TraceLog(LOG_ERROR, "Cannot open map: %s", path);
-        return false;
-    }
-    char line[256];
-    int row = 0;
-    while (row < MAP_H && fgets(line, sizeof(line), f)) {
-        size_t len = strlen(line);
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
-        if (len < (size_t)MAP_W) {
-            while (len < (size_t)MAP_W) line[len++] = '#';
-            line[len] = 0;
-        }
-        for (int x = 0; x < MAP_W; x++) g_map[row][x] = line[x];
-        g_map[row][MAP_W] = 0;
-        row++;
-    }
-    fclose(f);
-    if (row != MAP_H) {
-        TraceLog(LOG_ERROR, "Map has %d rows, expected %d", row, MAP_H);
-        return false;
-    }
-    for (int y = 0; y < MAP_H; y++) {
-        for (int x = 0; x < MAP_W; x++) {
-            g_doorOpen[x][y] = false;
-            g_doorFloor[x][y] = 0;
-            char c = g_map[y][x];
-            if (c == 'D' || c == 'X' || c == 'S') g_doorFloor[x][y] = ChooseDoorFloor(x, y);
-        }
-    }
-    World_RebuildNav();
-    return true;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Navigation & collision                                                    */
-/* ------------------------------------------------------------------------- */
-/*
- * World_RebuildNav —— 重算敌人寻路阻挡表 s_navBlocked[x][y]。
- * 规则：墙 / 门 / 铁闸格阻挡；已销毁（hp==0）或非 solid 的道具不阻挡；
- *      实心道具按外扩 0.22m 的圆（round）或 AABB 标记覆盖到的格子中心。
- * 调用者：World_LoadMap、World_OpenArea、World_PruneProps。
- */
 void World_RebuildNav(void)
 {
     for (int y = 0; y < MAP_H; y++) {
         for (int x = 0; x < MAP_W; x++) {
-            bool blocked = World_CellBlocks(x, y);
+            float px = ((float)x + 0.5f) * CELL;
+            float pz = ((float)y + 0.5f) * CELL;
+            bool found = false;
+            float gy = World_GroundY(px, pz, 30.0f, &found);
+            bool blocked = !found;
             if (!blocked) {
-                float px = (x + 0.5f) * CELL;
-                float pz = (y + 0.5f) * CELL;
-                for (int i = 0; i < g_propCount && !blocked; i++) {
-                    const Prop *p = &g_props[i];
-                    if (!p->solid || p->hp == 0.0f) continue;
-                    if (p->round) {
-                        float rr = p->size.x * 0.5f + 0.22f;
-                        float dx = px - p->pos.x, dz = pz - p->pos.z;
-                        if (dx * dx + dz * dz < rr * rr) blocked = true;
-                    } else {
-                        float hx = p->size.x * 0.5f + 0.22f, hz = p->size.z * 0.5f + 0.22f;
-                        if (fabsf(px - p->pos.x) < hx && fabsf(pz - p->pos.z) < hz) blocked = true;
+                /* walls / closed doors / solid props in the body's vertical range */
+                blocked = World_BlockedAt3D(px, pz, 0.30f, gy + PLAYER_STEP_HEIGHT, gy + PLAYER_BODY_HEIGHT);
+            }
+            if (!blocked) {
+                for (int d = 0; d < s_doorCount && !blocked; d++) {
+                    if (!DoorBlocks(d)) continue;
+                    for (int k = 0; k < s_doors[d].navCount; k++) {
+                        if (s_doors[d].navCells[k][0] == x && s_doors[d].navCells[k][1] == y) { blocked = true; break; }
                     }
                 }
             }
@@ -289,137 +1060,113 @@ void World_RebuildNav(void)
     }
 }
 
-/*
- * World_BlockedAt —— 圆（圆心 x,z，半径 radius）是否与墙格或实心道具相交。
- * 实现：先求圆覆盖的格子范围，对每个阻挡格做"点到 AABB 最近点"距离检测；
- *       再对每个实心道具做同样检测（round 道具按圆-圆距离）。
- * 调用者：Player_Update（水平移动碰撞）、World_MoveActor（敌人与测试用移动）、
- *         Pickup_SpawnWorld（掉落防卡墙，fx.c）。
- */
-bool World_BlockedAt(float x, float z, float radius)
-{
-    int cx0 = (int)floorf((x - radius) / CELL);
-    int cx1 = (int)floorf((x + radius) / CELL);
-    int cy0 = (int)floorf((z - radius) / CELL);
-    int cy1 = (int)floorf((z + radius) / CELL);
-    for (int cy = cy0; cy <= cy1; cy++) {
-        for (int cx = cx0; cx <= cx1; cx++) {
-            if (World_CellBlocks(cx, cy)) {
-                float minx = cx * CELL, maxx = (cx + 1) * CELL;
-                float minz = cy * CELL, maxz = (cy + 1) * CELL;
-                float qx = x < minx ? minx : (x > maxx ? maxx : x);
-                float qz = z < minz ? minz : (z > maxz ? maxz : z);
-                float dx = x - qx, dz = z - qz;
-                if (dx * dx + dz * dz < radius * radius) return true;
-            }
-        }
-    }
-    for (int i = 0; i < g_propCount; i++) {
-        const Prop *p = &g_props[i];
-        if (!p->solid || p->hp == 0.0f) continue;
-        if (p->round) {
-            float rr = p->size.x * 0.5f + radius;
-            float dx = x - p->pos.x, dz = z - p->pos.z;
-            if (dx * dx + dz * dz < rr * rr) return true;
-        } else {
-            float minx = p->pos.x - p->size.x * 0.5f, maxx = p->pos.x + p->size.x * 0.5f;
-            float minz = p->pos.z - p->size.z * 0.5f, maxz = p->pos.z + p->size.z * 0.5f;
-            float qx = x < minx ? minx : (x > maxx ? maxx : x);
-            float qz = z < minz ? minz : (z > maxz ? maxz : z);
-            float dx = x - qx, dz = z - qz;
-            if (dx * dx + dz * dz < radius * radius) return true;
-        }
-    }
-    return false;
-}
-
-/*
- * World_MoveActor —— 分轴移动实现贴墙滑动：先试 X 方向，再试 Z 方向，被挡的轴保持不动。
- * 参数：pos 位置指针（只改 x、z）；dx/dz 本帧位移；radius 碰撞半径。
- * 返回：至少有一个轴成功移动时返回 true。
- * 调用者：Player_Update（水平移动）、Enemy_UpdateAll（追击移动）。
- */
-bool World_MoveActor(Vector3 *pos, float dx, float dz, float radius)
-{
-    bool moved = false;
-    if (dx != 0.0f) {
-        if (!World_BlockedAt(pos->x + dx, pos->z, radius)) { pos->x += dx; moved = true; }
-    }
-    if (dz != 0.0f) {
-        if (!World_BlockedAt(pos->x, pos->z + dz, radius)) { pos->z += dz; moved = true; }
-    }
-    return moved;
-}
-
-/* World_PointIndoor —— 世界坐标是否位于有顶的室内格（!World_IsOutdoorCell） */
-bool World_PointIndoor(float x, float z)
-{
-    int cx = (int)floorf(x / CELL), cy = (int)floorf(z / CELL);
-    return !World_IsOutdoorCell(cx, cy);
-}
-
 /* ------------------------------------------------------------------------- */
-/* Opening doors / secret walls                                              */
+/* Dynamic doors                                                             */
 /* ------------------------------------------------------------------------- */
-/*
- * World_OpenArea —— 打开与 (cx,cy) 相连的整片同类门结构（门是 2 格宽时一次全开）。
- *
- * 实现：以 (cx,cy) 为起点对相同字符（'D' / 'X' / 'S'）做 4 邻域 flood fill（BFS），
- * 把连通的所有同类格改写成 g_doorFloor[x][y]（默认 '_'），并置 g_doorOpen[x][y]=true；
- * 最后重建寻路与静态网格（World_RebuildNav + World_RebuildVisuals）。
- * 调用者：Player_Interact()（推门 / 开铁闸 / 推密墙）、autoshot / capture 测试脚本。
- */
-void World_OpenArea(int cx, int cy)
+int World_DoorCount(void) { return s_doorCount; }
+
+int World_FindDoor(const char *id)
 {
-    if (!World_InBounds(cx, cy)) return;
-    char kind = g_map[cy][cx];
-    if (kind != 'D' && kind != 'X' && kind != 'S') return;
-    static int qx[MAP_W * MAP_H], qy[MAP_W * MAP_H];
-    static bool seen[MAP_W][MAP_H];
-    memset(seen, 0, sizeof(seen));
-    int head = 0, tail = 0;
-    qx[tail] = cx; qy[tail] = cy; tail++;
-    seen[cx][cy] = true;
-    static const int dx[4] = { 1, -1, 0, 0 };
-    static const int dz[4] = { 0, 0, 1, -1 };
-    while (head < tail) {
-        int x = qx[head], y = qy[head]; head++;
-        for (int i = 0; i < 4; i++) {
-            int nx = x + dx[i], ny = y + dz[i];
-            if (!World_InBounds(nx, ny) || seen[nx][ny]) continue;
-            if (g_map[ny][nx] == kind) {
-                seen[nx][ny] = true;
-                qx[tail] = nx; qy[tail] = ny; tail++;
-            }
+    for (int i = 0; i < s_doorCount; i++) if (strcmp(s_doors[i].id, id) == 0) return i;
+    return -1;
+}
+
+bool World_DoorIsOpen(int idx)
+{
+    if (idx < 0 || idx >= s_doorCount) return false;
+    return s_doors[idx].opening || s_doors[idx].opened;
+}
+
+bool World_DoorIsFullyOpen(int idx)
+{
+    return idx >= 0 && idx < s_doorCount && s_doors[idx].opened;
+}
+
+bool World_DoorIsClosed(int idx)
+{
+    return idx >= 0 && idx < s_doorCount && DoorBlocks(idx);
+}
+
+bool World_DoorIsGate(int idx)
+{
+    return idx >= 0 && idx < s_doorCount && s_doors[idx].kind == 1;
+}
+
+const char *World_DoorId(int idx)
+{
+    return (idx >= 0 && idx < s_doorCount) ? s_doors[idx].id : "";
+}
+
+const char *World_DoorLabel(int idx)
+{
+    return (idx >= 0 && idx < s_doorCount) ? s_doors[idx].label : "";
+}
+
+Vector3 World_DoorCenter(int idx)
+{
+    if (idx < 0 || idx >= s_doorCount) return (Vector3){ 0, 0, 0 };
+    const Door *d = &s_doors[idx];
+    return (Vector3){ (d->mn.x + d->mx.x) * 0.5f, (d->mn.y + d->mx.y) * 0.5f, (d->mn.z + d->mx.z) * 0.5f };
+}
+
+void World_OpenDoor(int idx)
+{
+    if (idx < 0 || idx >= s_doorCount) return;
+    Door *d = &s_doors[idx];
+    if (!DoorBlocks(idx)) return;
+    d->opening = true;
+    d->progress = 0.0f;
+    World_RebuildNav();   /* door no longer blocks pathfinding while it swings open */
+}
+
+void World_UpdateDoors(float dt)
+{
+    for (int i = 0; i < s_doorCount; i++) {
+        Door *d = &s_doors[i];
+        if (!d->opening) continue;
+        d->progress += dt * d->speed;
+        if (d->progress >= 1.0f) {
+            d->progress = 1.0f;
+            d->opening = false;
+            d->opened = true;
         }
     }
-    for (int i = 0; i < tail; i++) {
-        int x = qx[i], y = qy[i];
-        g_map[y][x] = g_doorFloor[x][y] ? g_doorFloor[x][y] : '_';
-        g_doorOpen[x][y] = true;
-    }
-    World_RebuildNav();
-    World_RebuildVisuals();
 }
 
 /* ------------------------------------------------------------------------- */
 /* Ray casting                                                               */
 /* ------------------------------------------------------------------------- */
-/* Ray vs. solid props (crates, pillars, pews, barrels...) so that props block
- * bullets and line-of-sight just like walls do.  outIndex receives the prop
- * that was hit (-1 when the ray only ran out to maxDist). */
-/*
- * RaycastProps —— 射线 vs 实心道具（木箱 / 油桶 / 石柱 / 长椅 / 祭坛…），返回最近命中距离。
- *
- *   round 道具：把射线投影到 XZ 平面解圆方程，再检查命中高度是否落在 [bottom, bottom+size.y]；
- *   方形道具：3 轴 slab AABB 求交（tmin/tmax 夹逼）。
- * 参数：o 起点、d 单位方向、maxDist 最大距离；outIndex 写出命中的道具下标（无则 -1）。
- * 调用者：RaycastWallsEx（决定子弹 / 视线是否被道具挡住）。
- */
-static float RaycastProps(Vector3 o, Vector3 d, float maxDist, int *outIndex)
+static bool RayBox(Vector3 o, Vector3 d, Vector3 mn, Vector3 mx, float maxT, float *tOut, Vector3 *nOut)
+{
+    float tmin = 0.0f, tmax = maxT;
+    int axis = -1;
+    float nsign = 0.0f;
+    for (int a = 0; a < 3; a++) {
+        float oo = VComp(o, a), dd = VComp(d, a), lo = VComp(mn, a), hi = VComp(mx, a);
+        if (fabsf(dd) < 1e-8f) {
+            if (oo < lo || oo > hi) return false;
+            continue;
+        }
+        float t1 = (lo - oo) / dd, t2 = (hi - oo) / dd;
+        float ns = dd > 0.0f ? -1.0f : 1.0f;
+        if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tmin) { tmin = t1; axis = a; nsign = ns; }
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) return false;
+    }
+    if (axis < 0 || tmin <= 0.0005f || tmin >= maxT) return false;
+    Vector3 n = { 0, 0, 0 };
+    VSetComp(&n, axis, nsign);
+    *tOut = tmin;
+    if (nOut) *nOut = n;
+    return true;
+}
+
+static float RaycastProps(Vector3 o, Vector3 d, float maxDist, int *outIndex, Vector3 *outNormal)
 {
     float best = maxDist;
     int bestIdx = -1;
+    Vector3 bestN = { 0, 0, 0 };
     for (int i = 0; i < g_propCount; i++) {
         const Prop *p = &g_props[i];
         if (!p->solid || p->hp == 0.0f) continue;
@@ -437,166 +1184,116 @@ static float RaycastProps(Vector3 o, Vector3 d, float maxDist, int *outIndex)
             if (t < 0.0f) t = (-b + s) / (2.0f * a);
             if (t <= 0.02f || t >= best) continue;
             float y = o.y + d.y * t;
-            if (y >= p->pos.y && y <= p->pos.y + p->size.y) { best = t; bestIdx = i; }
-        } else {
-            float minx = p->pos.x - p->size.x * 0.5f, maxx = p->pos.x + p->size.x * 0.5f;
-            float miny = p->pos.y, maxy = p->pos.y + p->size.y;
-            float minz = p->pos.z - p->size.z * 0.5f, maxz = p->pos.z + p->size.z * 0.5f;
-            float tmin = 0.0f, tmax = best;
-            bool ok = true;
-            const float oo[3] = { o.x, o.y, o.z };
-            const float dd[3] = { d.x, d.y, d.z };
-            const float lo[3] = { minx, miny, minz };
-            const float hi[3] = { maxx, maxy, maxz };
-            for (int a = 0; a < 3 && ok; a++) {
-                if (fabsf(dd[a]) < 1e-7f) {
-                    if (oo[a] < lo[a] || oo[a] > hi[a]) ok = false;
-                } else {
-                    float t1 = (lo[a] - oo[a]) / dd[a];
-                    float t2 = (hi[a] - oo[a]) / dd[a];
-                    if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
-                    if (t1 > tmin) tmin = t1;
-                    if (t2 < tmax) tmax = t2;
-                    if (tmin > tmax) ok = false;
-                }
+            if (y >= p->pos.y && y <= p->pos.y + p->size.y) {
+                best = t; bestIdx = i;
+                Vector3 n = { ox + d.x * t, 0.0f, oz + d.z * t };
+                float nl = sqrtf(n.x * n.x + n.z * n.z);
+                if (nl > 1e-5f) { n.x /= nl; n.z /= nl; }
+                bestN = n;
             }
-            if (ok && tmin > 0.02f && tmin < best) { best = tmin; bestIdx = i; }
+        } else {
+            Vector3 mn = { p->pos.x - p->size.x * 0.5f, p->pos.y, p->pos.z - p->size.z * 0.5f };
+            Vector3 mx = { p->pos.x + p->size.x * 0.5f, p->pos.y + p->size.y, p->pos.z + p->size.z * 0.5f };
+            float t; Vector3 n;
+            if (RayBox(o, d, mn, mx, best, &t, &n) && t < best) { best = t; bestIdx = i; bestN = n; }
         }
     }
     if (outIndex) *outIndex = bestIdx;
+    if (outNormal) *outNormal = bestN;
     return best;
 }
 
-/*
- * RaycastGridWalls —— 2D DDA（Amanatides & Woo）逐格步进找墙。
- * 返回：从 o 到第一面阻挡墙的距离；起点在墙内返回 0；超出 maxDist 返回 maxDist。
- * 说明：只检测 XZ 平面格子，不区分墙面高度（墙是通高 4.4m）；最多步进 256 格。
- * 调用者：RaycastWallsEx。
- */
-static float RaycastGridWalls(Vector3 o, Vector3 d, float maxDist)
+float World_RaycastFull(Vector3 origin, Vector3 dir, float maxDist, WorldHit *out)
 {
-    int cx = (int)floorf(o.x / CELL), cy = (int)floorf(o.z / CELL);
-    if (!World_InBounds(cx, cy) || World_CellBlocks(cx, cy)) return 0.0f;
-    int stepX = d.x > 0.0f ? 1 : -1;
-    int stepY = d.z > 0.0f ? 1 : -1;
-    float tDeltaX = fabsf(d.x) > 1e-7f ? CELL / fabsf(d.x) : 1e30f;
-    float tDeltaZ = fabsf(d.z) > 1e-7f ? CELL / fabsf(d.z) : 1e30f;
-    float tMaxX, tMaxZ;
-    if (fabsf(d.x) > 1e-7f) {
-        float boundary = d.x > 0.0f ? (cx + 1) * CELL : cx * CELL;
-        tMaxX = (boundary - o.x) / d.x;
-    } else tMaxX = 1e30f;
-    if (fabsf(d.z) > 1e-7f) {
-        float boundary = d.z > 0.0f ? (cy + 1) * CELL : cy * CELL;
-        tMaxZ = (boundary - o.z) / d.z;
-    } else tMaxZ = 1e30f;
-
-    for (int i = 0; i < 256; i++) {
-        float t;
-        if (tMaxX < tMaxZ) {
-            t = tMaxX; tMaxX += tDeltaX; cx += stepX;
-        } else {
-            t = tMaxZ; tMaxZ += tDeltaZ; cy += stepY;
-        }
-        if (t > maxDist) return maxDist;
-        if (!World_InBounds(cx, cy)) return t;
-        if (World_CellBlocks(cx, cy)) return t;
+    float len = Vector3Length(dir);
+    if (len < 1e-7f) {
+        if (out) memset(out, 0, sizeof(*out));
+        return maxDist;
     }
-    return maxDist;
+    Vector3 d = Vector3Scale(dir, 1.0f / len);
+    float best = maxDist;
+    Vector3 bestN = { 0, 0, 0 };
+    bool bestWall = false;
+    int bestProp = -1, bestDoor = -1;
+
+    for (int i = 0; i < s_brushCount; i++) {
+        const Brush *b = &s_brushes[i];
+        if (!b->collide) continue;
+        float t; Vector3 n;
+        if (b->kind == BRUSH_BOX) {
+            if (!RayBox(origin, d, b->min, b->max, best, &t, &n) || t >= best) continue;
+        } else {
+            if (!RayStairs(b, origin, d, best, &t, &n) || t >= best) continue;
+        }
+        best = t; bestN = n; bestWall = fabsf(n.y) < 0.7f;
+        bestProp = -1; bestDoor = -1;
+    }
+    for (int i = 0; i < s_doorCount; i++) {
+        if (!DoorBlocks(i)) continue;
+        float t; Vector3 n;
+        if (RayBox(origin, d, s_doors[i].mn, s_doors[i].mx, best, &t, &n) && t < best) {
+            best = t; bestN = n; bestWall = true; bestProp = -1; bestDoor = i;
+        }
+    }
+    {
+        int pi = -1; Vector3 pn = { 0, 0, 0 };
+        float tp = RaycastProps(origin, d, best, &pi, &pn);
+        if (pi >= 0 && tp < best) {
+            best = tp; bestN = pn; bestWall = true; bestDoor = -1; bestProp = pi;
+        }
+    }
+
+    bool hit = best < maxDist;
+    if (out) {
+        memset(out, 0, sizeof(*out));
+        out->hit = hit;
+        out->dist = hit ? best : maxDist;
+        out->normal = hit ? bestN : (Vector3){ 0, 0, 0 };
+        out->wall = hit && bestWall;
+        out->propIndex = hit ? bestProp : -1;
+        out->doorIndex = hit ? bestDoor : -1;
+    }
+    return hit ? best : maxDist;
 }
 
-/*
- * RaycastWallsEx —— 墙 + 道具的统一射线：先量墙距 tw，再在 [0,tw] 内求道具最近距离 tp，
- * 取更近者。输出 outHit 是否有命中、outProp 是否命中道具、outPropIndex 道具下标。
- * 返回：命中距离（未命中返回 maxDist）。
- * 调用者：World_RaycastWalls（只关心有没有被挡）与 World_RaycastEx。
- */
-static float RaycastWallsEx(Vector3 o, Vector3 d, float maxDist, bool *outHit, bool *outProp, int *outPropIndex)
-{
-    float tw = RaycastGridWalls(o, d, maxDist);
-    int pi = -1;
-    float tp = RaycastProps(o, d, tw, &pi);
-    bool propHit = tp < tw;
-    float t = propHit ? tp : tw;
-    bool hit = t < maxDist;
-    if (outHit) *outHit = hit;
-    if (outProp) *outProp = propHit;
-    if (outPropIndex) *outPropIndex = propHit ? pi : -1;
-    return hit ? t : maxDist;
-}
-
-/*
- * World_RaycastWalls —— 只看"墙 / 实心道具"是否挡路（返回距离）。
- * 用途：敌人视线 / 点射判定、World_HasLOS、Player 的交互探测等不需要法线与道具编号的场合。
- */
-float World_RaycastWalls(Vector3 o, Vector3 d, float maxDist, bool *outHit)
-{
-    return RaycastWallsEx(o, d, maxDist, outHit, NULL, NULL);
-}
-
-/*
- * World_RaycastEx —— 完整 3D 射线检测（子弹命中判定的核心）。
- *
- * 步骤：
- *   1) RaycastWallsEx 得到墙或道具的最近命中（法线暂设为 -dir）；
- *   2) 若方向向下，再与地板平面 y=0 求交；若方向向上且起点所在格是室内，
- *      再与天花板平面 y=WALL_HEIGHT 求交；取三者中最近者；
- *   3) 只有当最终命中是道具（且没有被更近的地板 / 天花板盖住）时 outProp 才给出下标。
- * 输出：outHit 是否命中；outWall 是否墙体 / 道具（供音效 / 贴花区分）；outNormal 法线；
- *       outProp 道具下标（-1 无）。返回命中距离（未命中返回 maxDist）。
- * 调用者：Player 的 ResolveFiring、Enemy 的射击、World_Raycast。
- */
 float World_RaycastEx(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal, int *outProp)
 {
-    bool wallHit = false, propHit = false;
-    int propIdx = -1;
-    float best = RaycastWallsEx(origin, dir, maxDist, &wallHit, &propHit, &propIdx);
-    bool hit = wallHit;
-    bool isWall = wallHit;
-    Vector3 n = { 0.0f, 0.0f, 0.0f };
-    if (wallHit) n = Vector3Negate(dir);
-    if (!wallHit) best = maxDist;
-
-    if (dir.y < -1e-5f) {
-        float tf = (0.0f - origin.y) / dir.y;
-        if (tf > 0.0f && tf < best) { best = tf; hit = true; isWall = false; n = (Vector3){ 0, 1, 0 }; propHit = false; }
-    }
-    int ocx = (int)floorf(origin.x / CELL), ocy = (int)floorf(origin.z / CELL);
-    if (dir.y > 1e-5f && World_InBounds(ocx, ocy) && World_IsFloorChar(g_map[ocy][ocx]) && !World_IsOutdoorCell(ocx, ocy)) {
-        float tc = (WALL_HEIGHT - origin.y) / dir.y;
-        if (tc > 0.0f && tc < best) { best = tc; hit = true; isWall = false; n = (Vector3){ 0, -1, 0 }; propHit = false; }
-    }
-    if (outHit) *outHit = hit;
-    if (outWall) *outWall = isWall;
-    if (outNormal) *outNormal = n;
-    if (outProp) *outProp = (propHit && isWall) ? propIdx : -1;
-    return best;
+    WorldHit h;
+    float t = World_RaycastFull(origin, dir, maxDist, &h);
+    if (outHit) *outHit = h.hit;
+    if (outWall) *outWall = h.wall;
+    if (outNormal) *outNormal = h.normal;
+    if (outProp) *outProp = h.propIndex;
+    return t;
 }
 
-/* World_Raycast —— 兼容旧接口：等价于 World_RaycastEx(..., outProp = NULL) */
 float World_Raycast(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal)
 {
     return World_RaycastEx(origin, dir, maxDist, outHit, outWall, outNormal, NULL);
 }
 
+float World_RaycastWalls(Vector3 origin, Vector3 dir, float maxDist, bool *outHit)
+{
+    WorldHit h;
+    float t = World_RaycastFull(origin, dir, maxDist, &h);
+    if (outHit) *outHit = h.hit;
+    return t;
+}
+
+bool World_HasLOS(Vector3 a, Vector3 b)
+{
+    Vector3 d = Vector3Subtract(b, a);
+    float len = Vector3Length(d);
+    if (len < 0.05f) return true;
+    d = Vector3Scale(d, 1.0f / len);
+    WorldHit h;
+    World_RaycastFull(a, d, len - 0.05f, &h);
+    return !h.hit;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Destructible props                                                        */
 /* ------------------------------------------------------------------------- */
-/*
- * World_DamageProp —— 对道具造成一次伤害并处理破坏。
- *
- * 流程：
- *   1) 下标 / hp 校验（hp <= 0 表示已破坏或不可破坏，直接返回）；
- *   2) 扣血、置 shake = 0.16s 触发绘制抖动；未破则返回；
- *   3) 归零：立即把 hp 置 0（射线 / 碰撞随即忽略它），把叠放在其顶部的道具下落到
- *      自己的支撑高度（避免悬空）；按体积计算碎片数（12..28）；
- *   4) 播放碎片（FX_SpawnDebris，heavy）、烟尘（FX_SpawnDust）与破碎音效
- *      （loot==LOOT_BARREL 用 SFX_BARREL_BREAK，其余用 SFX_CRATE_BREAK，音高随机 ±8%）；
- *   5) 调 Level_OnPropDestroyed 生成掉落补给。
- * 真正的数组压缩延迟到本帧末尾的 World_PruneProps（避免在遍历中改数组）。
- * 调用者：Player 的 ResolveFiring（开火命中，player.c）与 capture 截图脚本。
- * 注意：dmg 是"单次命中伤害"（霰弹每颗弹丸各调一次）。
- */
 void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir)
 {
     if (idx < 0 || idx >= g_propCount) return;
@@ -606,12 +1303,7 @@ void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir)
     p->shake = 0.16f;
     if (p->hp > 0.0f) return;
 
-    /* Shattered: mark dead immediately (bullets/gore continue through it),
-     * throw debris and hand the drop to level.c.  Compaction happens in
-     * World_PruneProps at the end of the frame. */
     p->hp = 0.0f;
-    /* Anything stacked on top of the shattered prop drops straight down onto
-     * whatever supported it, so crates never stay hovering in mid-air. */
     for (int i = 0; i < g_propCount; i++) {
         Prop *q = &g_props[i];
         if (q == p || q->hp <= 0.0f) continue;
@@ -630,12 +1322,6 @@ void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir)
     Level_OnPropDestroyed(p, centre);
 }
 
-/*
- * World_PruneProps —— 每帧维护道具数组（STATE_PLAYING 中 Player_Update 之后调用）。
- *   - 删除 hp == 0 的已破坏道具（用末尾元素 swap 填补，O(1) 且不保序）；
- *   - 递减所有 prop.shake 计时到 0；
- *   - 只要删过东西就调用 World_RebuildNav() 更新寻路阻挡。
- */
 void World_PruneProps(float dt)
 {
     bool removed = false;
@@ -654,385 +1340,175 @@ void World_PruneProps(float dt)
     if (removed) World_RebuildNav();
 }
 
-/*
- * World_HasLOS —— 两点之间是否无遮挡（墙 + 实心道具，不含地板 / 天花板）。
- * 实现：向 b 发射长度为 len-0.05 的 World_RaycastWalls，未命中即通视。
- * 调用者：Enemy_UpdateAll（用于刷新敌人 hasLOS）与 autoshot 测试脚本。
- */
-bool World_HasLOS(Vector3 a, Vector3 b)
-{
-    Vector3 d = Vector3Subtract(b, a);
-    float len = Vector3Length(d);
-    if (len < 0.05f) return true;
-    d.x /= len; d.y /= len; d.z /= len;
-    bool hit = false;
-    World_RaycastWalls(a, d, len - 0.05f, &hit);
-    return !hit;
-}
-
 /* ------------------------------------------------------------------------- */
-/* Baked lighting                                                            */
+/* Rendering: dynamic lighting uniforms, world batches, doors, props         */
 /* ------------------------------------------------------------------------- */
-/* Clamp01 —— 把浮点夹到 [0,1]（光照累加后防止溢出成色） */
-static inline float Clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
-
-/*
- * World_LightAt —— 烘焙光照查询：返回世界点 p 处的最终光照颜色（顶点色 / 道具 tint）。
- *
- * 模型（纯静态、无阴影）：
- *   基础环境光：露天 (0.335,0.385,0.565) 冷夜蓝；室内 (0.205,0.208,0.285) 暗灰蓝。
- *   对每个火把 / 火盆（g_torches[i].light）和额外光源（g_extraLights[]）：
- *     若距离 < radius，按 f = 1 - d/radius，权重 a = f² × intensity 叠加其颜色；
- *     平方衰减让光斑集中，同时保证在 radius 处平滑归零。
- *   最后各通道 Clamp 到 0..1。
- * 调用者：AddFloorCell / AddWallFace（烘焙进网格顶点色）、World_DrawProps（道具 tint）。
- */
-Color World_LightAt(Vector3 p, bool outdoor)
+void World_SetupShader(Shader sh, const Camera3D *cam, float time)
 {
-    /* Cool night ambient for the open sky, dim slate ambient for roofed rooms
-     * (everything indoors is meant to be carried by torches and braziers). */
-    float r = outdoor ? 0.335f : 0.205f;
-    float g = outdoor ? 0.385f : 0.208f;
-    float b = outdoor ? 0.565f : 0.285f;
+    const Atmosphere *a = &s_atmo;
+    USetVec3(sh, "fogColor", a->fogColor);
+    USetFloat(sh, "fogStart", a->fogStart);
+    USetFloat(sh, "fogEnd", a->fogEnd);
+    USetFloat(sh, "fogDensity", a->fogDensity);
+    USetFloat(sh, "exposure", a->exposure);
+    USetVec3(sh, "ambientSky", a->ambientSky);
+    USetVec3(sh, "ambientGround", a->ambientGround);
+    float cp[3] = { cam ? cam->position.x : 0.0f, cam ? cam->position.y : 0.0f, cam ? cam->position.z : 0.0f };
+    USetVec3(sh, "cameraPos", cp);
+    float white[4] = { 1, 1, 1, 1 };
+    USetVec4(sh, "tint", white);
 
-    for (int i = 0; i < g_torchCount; i++) {
-        const StaticLight *L = &g_torches[i].light;
-        if (L->intensity <= 0.0f) continue;
-        float dx = p.x - L->pos.x, dy = p.y - L->pos.y, dz = p.z - L->pos.z;
-        float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 >= L->radius * L->radius) continue;
-        float f = 1.0f - sqrtf(d2) / L->radius;
-        float a = f * f * L->intensity;
-        r += (L->color.r / 255.0f) * a;
-        g += (L->color.g / 255.0f) * a;
-        b += (L->color.b / 255.0f) * a;
-    }
-    for (int i = 0; i < g_extraLightCount; i++) {
-        const StaticLight *L = &g_extraLights[i];
-        float dx = p.x - L->pos.x, dy = p.y - L->pos.y, dz = p.z - L->pos.z;
-        float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 >= L->radius * L->radius) continue;
-        float f = 1.0f - sqrtf(d2) / L->radius;
-        float a = f * f * L->intensity;
-        r += (L->color.r / 255.0f) * a;
-        g += (L->color.g / 255.0f) * a;
-        b += (L->color.b / 255.0f) * a;
-    }
-    Color c;
-    c.r = (unsigned char)(Clamp01(r) * 255.0f);
-    c.g = (unsigned char)(Clamp01(g) * 255.0f);
-    c.b = (unsigned char)(Clamp01(b) * 255.0f);
-    c.a = 255;
-    return c;
-}
-
-/* ------------------------------------------------------------------------- */
-/* World mesh construction                                                   */
-/* ------------------------------------------------------------------------- */
-/*
- * GetBatch —— 按贴图编号取（或新建）一个合并批次。每个 Batch 对应一张世界贴图的
- * 所有 Quad；达到 MAX_WORLD_BATCHES(32) 返回 NULL（21 张贴图足够用）。
- */
-static Batch *GetBatch(int tex)
-{
-    for (int i = 0; i < s_batchCount; i++) if (s_batches[i].tex == tex) return &s_batches[i];
-    if (s_batchCount >= MAX_WORLD_BATCHES) return NULL;
-    Batch *b = &s_batches[s_batchCount++];
-    memset(b, 0, sizeof(*b));
-    b->tex = tex;
-    return b;
-}
-
-/*
- * PushQuad —— 往批次追加一个四边形（4 顶点：位置 / UV / 顶点色），容量不足时按 2 倍 realloc。
- * 顶点色 c[] 即烘焙光照（World_LightAt 的返回值）。
- */
-static void PushQuad(Batch *b, const Vector3 p[4], const Vector2 uv[4], const Color c[4])
-{
-    if (!b) return;
-    if (b->count >= b->cap) {
-        int nc = b->cap ? b->cap * 2 : 256;
-        Quad *nq = (Quad *)realloc(b->q, sizeof(Quad) * nc);
-        if (!nq) return;
-        b->q = nq; b->cap = nc;
-    }
-    Quad *q = &b->q[b->count++];
-    for (int i = 0; i < 4; i++) { q->p[i] = p[i]; q->uv[i] = uv[i]; q->c[i] = c[i]; }
-}
-
-/*
- * AddFloorCell —— 为地板格 (cx,cy) 生成地面四边形；若在室内且 ceilingToo 为真，
- * 同时生成该格的朝下天花板四边形。
- * UV 约定：地面用 2×2 周期（{0,2}..{2,0}），让 512 贴图每 1.1m 重复一次；
- * 露天格（'.'）不生成天花板；地面绕序保证从上方可见（逆时针），天花板反之。
- * 调用者：World_RebuildVisuals。
- */
-static void AddFloorCell(int cx, int cy, char ch, bool ceilingToo)
-{
-    float x0 = cx * CELL, x1 = (cx + 1) * CELL;
-    float z0 = cy * CELL, z1 = (cy + 1) * CELL;
-    bool outdoor = World_IsOutdoorCell(cx, cy);
-    int ftex = World_FloorTexChar(ch);
-    Batch *fb = GetBatch(ftex);
-    /* counter-clockwise seen from above so the floor is front-facing */
-    Vector3 fp[4] = { {x0,0,z1}, {x1,0,z1}, {x1,0,z0}, {x0,0,z0} };
-    Vector2 fuv[4] = { {0,2}, {2,2}, {2,0}, {0,0} };
-    Color fc[4]; for (int i = 0; i < 4; i++) fc[i] = World_LightAt(fp[i], outdoor);
-    PushQuad(fb, fp, fuv, fc);
-
-    if (!outdoor && ceilingToo) {
-        int ctex = World_CeilTexForFloor(ch);
-        Batch *cb = GetBatch(ctex);
-        /* front-facing seen from below */
-        Vector3 cp[4] = { {x0,WALL_HEIGHT,z1}, {x0,WALL_HEIGHT,z0}, {x1,WALL_HEIGHT,z0}, {x1,WALL_HEIGHT,z1} };
-        Vector2 cuv[4] = { {0,2}, {0,0}, {2,0}, {2,2} };
-        Color cc[4]; for (int i = 0; i < 4; i++) cc[i] = World_LightAt(cp[i], false);
-        PushQuad(cb, cp, cuv, cc);
-    }
-}
-
-/*
- * AddWallFace —— 为墙格 (cx,cy) 在朝向 (dx,dz) 的一面生成墙面几何。
- *
- * 只有邻居格是地板时才生成（被实心墙包住的面永远看不见）；材质由 WallTexChar(ch) 决定。
- * 每个面按高度分 3 段（门 / 彩窗 / 铁闸分 2 段，vMax = 1，贴图按 1:2 整幅铺满墙高；
- * 普通墙 vMax = 2 即半幅图每段，形成 2 个竖向纹理周期）。
- * 绕序：保证正面朝向相邻地板格（玩家站的那一侧）；顶点色取该面 4 角的世界烘焙光照。
- * 调用者：World_RebuildVisuals（对每个非地板格向 4 个方向各尝试一次）。
- */
-static void AddWallFace(int cx, int cy, int dx, int dz, char ch)
-{
-    int ncx = cx + dx, ncy = cy + dz;
-    if (!World_InBounds(ncx, ncy)) return;
-    char nf = g_map[ncy][ncx];
-    if (!World_IsFloorChar(nf)) return;
-    bool outdoor = World_IsOutdoorCell(ncx, ncy);
-    int tex = WallTexChar(ch);
-    Batch *b = GetBatch(tex);
-    if (!b) return;
-
-    bool fit = (ch == 'D' || ch == 'X' || ch == 'W');
-    float vMax = fit ? 1.0f : 2.0f;
-    float x0 = cx * CELL, x1 = (cx + 1) * CELL;
-    float z0 = cy * CELL, z1 = (cy + 1) * CELL;
-    Vector3 a, bb;
-    /* Winding chosen so every face's front points towards the neighbouring
-     * floor cell (the direction from which the player sees it). */
-    if (dz == -1) { a = (Vector3){ x1, 0, z0 }; bb = (Vector3){ x0, 0, z0 }; }
-    else if (dz == 1) { a = (Vector3){ x0, 0, z1 }; bb = (Vector3){ x1, 0, z1 }; }
-    else if (dx == -1) { a = (Vector3){ x0, 0, z0 }; bb = (Vector3){ x0, 0, z1 }; }
-    else { a = (Vector3){ x1, 0, z1 }; bb = (Vector3){ x1, 0, z0 }; }
-
-    const int segs = fit ? 2 : 3;
-    for (int s = 0; s < segs; s++) {
-        float t0 = (float)s / segs, t1 = (float)(s + 1) / segs;
-        Vector3 p[4];
-        p[0] = (Vector3){ a.x, WALL_HEIGHT * t0, a.z };
-        p[1] = (Vector3){ bb.x, WALL_HEIGHT * t0, bb.z };
-        p[2] = (Vector3){ bb.x, WALL_HEIGHT * t1, bb.z };
-        p[3] = (Vector3){ a.x, WALL_HEIGHT * t1, a.z };
-        Vector2 uv[4] = { { 0, (1.0f - t0) * vMax }, { 1, (1.0f - t0) * vMax }, { 1, (1.0f - t1) * vMax }, { 0, (1.0f - t1) * vMax } };
-        Color c[4];
-        for (int i = 0; i < 4; i++) c[i] = World_LightAt(p[i], outdoor);
-        PushQuad(b, p, uv, c);
-    }
-}
-
-/* FreeBatches —— 释放全部批次的 GPU Mesh 与 CPU Quad 缓冲，重置批次计数（重建网格前调用） */
-static void FreeBatches(void)
-{
-    for (int i = 0; i < s_batchCount; i++) {
-        if (s_batches[i].hasMesh) UnloadMesh(s_batches[i].mesh);
-        free(s_batches[i].q);
-        memset(&s_batches[i], 0, sizeof(Batch));
-    }
-    s_batchCount = 0;
-}
-
-/*
- * UploadBatch —— 把 Batch 内的 Quad 列表展开成三角形顶点（每 Quad → 2 三角形 6 顶点），
- * 填充位置 / UV / 顶点色数组后 UploadMesh 成静态 Mesh，供 World_DrawBatches 绘制。
- * 顶点顺序 {0,1,2,0,2,3} 与 PushQuad 的顺时针正面一致。
- */
-static void UploadBatch(Batch *b)
-{
-    if (b->count == 0) return;
-    int vc = b->count * 6;
-    Mesh mesh;
-    memset(&mesh, 0, sizeof(mesh));
-    mesh.vertexCount = vc;
-    mesh.triangleCount = b->count * 2;
-    mesh.vertices = (float *)MemAlloc(sizeof(float) * 3 * vc);
-    mesh.texcoords = (float *)MemAlloc(sizeof(float) * 2 * vc);
-    mesh.colors = (unsigned char *)MemAlloc(sizeof(unsigned char) * 4 * vc);
-    int vi = 0;
-    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
-    for (int qi = 0; qi < b->count; qi++) {
-        const Quad *q = &b->q[qi];
-        for (int k = 0; k < 6; k++) {
-            int c = order[k];
-            mesh.vertices[vi * 3 + 0] = q->p[c].x;
-            mesh.vertices[vi * 3 + 1] = q->p[c].y;
-            mesh.vertices[vi * 3 + 2] = q->p[c].z;
-            mesh.texcoords[vi * 2 + 0] = q->uv[c].x;
-            mesh.texcoords[vi * 2 + 1] = q->uv[c].y;
-            mesh.colors[vi * 4 + 0] = q->c[c].r;
-            mesh.colors[vi * 4 + 1] = q->c[c].g;
-            mesh.colors[vi * 4 + 2] = q->c[c].b;
-            mesh.colors[vi * 4 + 3] = 255;
-            vi++;
-        }
-    }
-    UploadMesh(&mesh, false);
-    b->mesh = mesh;
-    b->hasMesh = true;
-}
-
-/*
- * World_RebuildVisuals —— 按当前 g_map 重新生成整个世界静态网格（墙 / 地面 / 天花板 / 门 / 窗）。
- *
- * 步骤：
- *   1) 首次调用时初始化 s_mat[]（world.fs 材质）与 s_propMat[]（prop.fs 材质），
- *      以及油桶用的圆柱网格 s_barrelMesh；
- *   2) FreeBatches() 清掉旧批次；
- *   3) 两重循环扫描 40×36：地板格 → AddFloorCell；其余格 → 四个方向 AddWallFace；
- *   4) 逐批 UploadBatch() 上传到 GPU。
- * 调用者：World_OpenArea()（开门 / 铁闸后）、Level_ReloadLayoutAndSpawn()（开局 / 重开）。
- * 注意：每次调用都会创建新的 Mesh，旧 Mesh 已在 FreeBatches 中 UnloadMesh。
- */
-void World_RebuildVisuals(void)
-{
-    if (!s_matInit) {
-        for (int i = 0; i < TEX_COUNT; i++) {
-            s_mat[i] = LoadMaterialDefault();
-            s_mat[i].shader = g_worldShader;
-            s_mat[i].maps[MATERIAL_MAP_DIFFUSE].texture = g_texWorld[i];
-            s_mat[i].maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
-            s_propMat[i] = LoadMaterialDefault();
-            s_propMat[i].shader = g_propShader;
-            s_propMat[i].maps[MATERIAL_MAP_DIFFUSE].texture = g_texWorld[i];
-            s_propMat[i].maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
-        }
-        s_matInit = true;
-    }
-    if (!s_barrelInit) {
-        s_barrelMesh = GenMeshCylinder(0.5f, 1.0f, 12);
-        UploadMesh(&s_barrelMesh, false);
-        s_barrelInit = true;
-    }
-
-    FreeBatches();
-
-    for (int cy = 0; cy < MAP_H; cy++) {
-        for (int cx = 0; cx < MAP_W; cx++) {
-            char ch = g_map[cy][cx];
-            if (World_IsFloorChar(ch)) {
-                AddFloorCell(cx, cy, ch, true);
-            } else {
-                AddWallFace(cx, cy, 0, -1, ch);
-                AddWallFace(cx, cy, 0, 1, ch);
-                AddWallFace(cx, cy, -1, 0, ch);
-                AddWallFace(cx, cy, 1, 0, ch);
+    /* Select up to MAX_GPU_LIGHTS lights: all of them when they fit (current level has 48),
+     * otherwise the nearest ones to the camera. */
+    int count = g_worldLightCount;
+    int chosen[MAX_GPU_LIGHTS];
+    int nc = 0;
+    if (count <= MAX_GPU_LIGHTS) {
+        for (int i = 0; i < count; i++) chosen[nc++] = i;
+    } else {
+        static bool used[MAX_WORLD_LIGHTS];
+        memset(used, 0, sizeof(used));
+        for (int k = 0; k < MAX_GPU_LIGHTS; k++) {
+            int best = -1; float bd = 1e30f;
+            for (int i = 0; i < count; i++) {
+                if (used[i]) continue;
+                float dx = g_worldLights[i].pos.x - cp[0];
+                float dy = g_worldLights[i].pos.y - cp[1];
+                float dz = g_worldLights[i].pos.z - cp[2];
+                float d = dx * dx + dy * dy + dz * dz;
+                if (d < bd) { bd = d; best = i; }
             }
+            if (best < 0) break;
+            used[best] = true;
+            chosen[nc++] = best;
         }
     }
-    for (int i = 0; i < s_batchCount; i++) UploadBatch(&s_batches[i]);
-    TraceLog(LOG_INFO, "World meshes rebuilt: %d batches", s_batchCount);
+    float posRadius[MAX_GPU_LIGHTS][4];
+    float colInt[MAX_GPU_LIGHTS][4];
+    for (int k = 0; k < nc; k++) {
+        WorldLight *L = &g_worldLights[chosen[k]];
+        float f = 1.0f + L->flicker * (0.55f * sinf(time * 11.3f + L->seed * 3.1f) + 0.45f * sinf(time * 6.7f + L->seed * 1.7f));
+        L->current = L->intensity * f;
+        posRadius[k][0] = L->pos.x; posRadius[k][1] = L->pos.y; posRadius[k][2] = L->pos.z; posRadius[k][3] = L->radius;
+        colInt[k][0] = L->color.x * L->current; colInt[k][1] = L->color.y * L->current; colInt[k][2] = L->color.z * L->current; colInt[k][3] = 0.0f;
+    }
+    USetInt(sh, "lightCount", nc);
+    int locPos = ULoc(sh, "lightPosRadius");
+    if (locPos >= 0 && nc > 0) SetShaderValueV(sh, locPos, posRadius, SHADER_UNIFORM_VEC4, nc);
+    int locCol = ULoc(sh, "lightColor");
+    if (locCol >= 0 && nc > 0) SetShaderValueV(sh, locCol, colInt, SHADER_UNIFORM_VEC4, nc);
 }
 
-/*
- * World_DrawBatches —— 遍历所有批次用对应材质（s_mat[tex]）绘制静态世界网格。
- * 绘制前把 world.fs 的 tint 设为白色（避免道具绘制遗留的 tint 影响）。
- * 调用者：Render_Frame() 的 3D 阶段开头（在天空 / 世界之后、实体之前）。
- */
+void World_SetShaderFogDensity(Shader sh, float density)
+{
+    USetFloat(sh, "fogDensity", density);
+}
+
+static void SetMaterialUniforms(Shader sh, int matIdx, const Color *propTint)
+{
+    if (matIdx < 0 || matIdx >= s_materialCount) return;
+    const LevelMaterial *m = &s_materials[matIdx];
+    float tr = m->tint[0], tg = m->tint[1], tb = m->tint[2];
+    if (propTint) {
+        tr *= propTint->r / 255.0f; tg *= propTint->g / 255.0f; tb *= propTint->b / 255.0f;
+    }
+    float tint[4] = { tr, tg, tb, 1.0f };
+    float params[4] = { m->roughness, m->metalness, m->normalStrength, m->emissive };
+    USetVec4(sh, "tint", tint);
+    USetVec4(sh, "matParams", params);
+}
+
 void World_DrawBatches(void)
 {
-    float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-    SetShaderValue(g_worldShader, g_locTint, white, SHADER_UNIFORM_VEC4);
-    for (int i = 0; i < s_batchCount; i++) {
-        Batch *b = &s_batches[i];
-        if (!b->hasMesh) continue;
-        DrawMesh(b->mesh, s_mat[b->tex], MatrixIdentity());
+    for (int i = 0; i < s_materialCount; i++) {
+        if (!s_gpu[i].hasMesh) continue;
+        SetMaterialUniforms(g_worldShader, i, NULL);
+        DrawMesh(s_gpu[i].mesh, s_gpu[i].world, MatrixIdentity());
     }
 }
 
-/*
- * World_DrawProps —— 绘制全部道具（箱 / 桶 / 柱 / 长椅 / 祭坛 / 木台 / 火盆座…）。
- *
- * 每个道具：
- *   - 跳过 hp == 0（已销毁，等待 Prune）；
- *   - 计算受击抖动偏移（shake 期内按 sin(shake*160) 做水平抖动）；
- *   - 用 World_LightAt 求当前光照并乘上 prop.tint 作为 prop.fs 的 tint；
- *   - 方块用共享单位立方体网格，圆柱（油桶）用 s_barrelMesh；
- *   - 通过 prop.fs 的 propSize / localMap uniform，在着色器里按局部坐标三向投影平铺，
- *     保证高柱与宽桌的纹理密度一致（不会把一张贴图拉糊）。
- * 调用者：Render_Frame()（不透明几何阶段）。
- */
+void World_DrawDoors(void)
+{
+    const float OPEN_ANGLE = 1.86f;   /* ~106 degrees */
+    for (int i = 0; i < s_doorCount; i++) {
+        const Door *d = &s_doors[i];
+        if (d->material < 0 || d->material >= s_materialCount) continue;
+        float e = d->progress * d->progress * (3.0f - 2.0f * d->progress);
+        SetMaterialUniforms(g_worldShader, d->material, NULL);
+        if (d->kind == 0 && d->hasLeaf) {
+            float dx = d->mx.x - d->mn.x, dz = d->mx.z - d->mn.z;
+            float theta = OPEN_ANGLE * e * (d->swing >= 0.0f ? 1.0f : -1.0f);
+            Matrix A, B;
+            if (dx >= dz) {
+                /* leaves span X, door plane normal is Z */
+                float cx = (d->mn.x + d->mx.x) * 0.5f;
+                float cz = (d->mn.z + d->mx.z) * 0.5f;
+                A = MatrixMultiply(MatrixRotateY(PI_F * 0.5f - theta), MatrixTranslate(d->mn.x, d->mn.y, cz));
+                B = MatrixMultiply(MatrixRotateY(-PI_F * 0.5f + theta), MatrixTranslate(d->mx.x, d->mn.y, cz));
+            } else {
+                /* leaves span Z, door plane normal is X */
+                float cx = (d->mn.x + d->mx.x) * 0.5f;
+                float cz = (d->mn.z + d->mx.z) * 0.5f;
+                A = MatrixMultiply(MatrixRotateY(theta), MatrixTranslate(cx, d->mn.y, d->mn.z));
+                B = MatrixMultiply(MatrixRotateY(PI_F - theta), MatrixTranslate(cx, d->mn.y, d->mx.z));
+            }
+            DrawMesh(d->leafMesh, s_gpu[d->material].world, A);
+            DrawMesh(d->leafMesh, s_gpu[d->material].world, B);
+        } else if (d->hasSlab) {
+            Matrix T = MatrixTranslate(0.0f, e * d->rise, 0.0f);
+            DrawMesh(d->slabMesh, s_gpu[d->material].world, T);
+        }
+    }
+}
+
 void World_DrawProps(void)
 {
+    if (!s_cubeInit) {
+        s_cubeMesh = GenMeshCube(1.0f, 1.0f, 1.0f);
+        s_cubeInit = true;
+    }
+    if (!s_barrelInit) {
+        s_barrelMesh = GenMeshCylinder(0.5f, 1.0f, 16);
+        s_barrelInit = true;
+    }
     for (int i = 0; i < g_propCount; i++) {
         const Prop *p = &g_props[i];
         if (p->hp == 0.0f) continue;
-        int tex = p->tex;
-        if (tex < 0 || tex >= TEX_COUNT) continue;
+        int matIdx = p->material;
+        if (matIdx < 0 || matIdx >= s_materialCount) continue;
         float jit = p->shake > 0.0f ? sinf(p->shake * 160.0f) * p->shake * 0.12f : 0.0f;
         Matrix mat = MatrixMultiply(MatrixScale(p->size.x, p->size.y, p->size.z),
                                     MatrixTranslate(p->pos.x + jit, p->pos.y + p->size.y * 0.5f, p->pos.z - jit * 0.6f));
-        bool outdoor = World_IsOutdoorCell((int)floorf(p->pos.x / CELL), (int)floorf(p->pos.z / CELL));
-        Color L = World_LightAt((Vector3){ p->pos.x, p->pos.y + p->size.y * 0.45f, p->pos.z }, outdoor);
-        float tint[4] = {
-            (L.r / 255.0f) * (p->tint.r / 255.0f),
-            (L.g / 255.0f) * (p->tint.g / 255.0f),
-            (L.b / 255.0f) * (p->tint.b / 255.0f),
-            1.0f
-        };
-        SetShaderValue(g_propShader, g_propLocTint, tint, SHADER_UNIFORM_VEC4);
+        SetMaterialUniforms(g_propShader, matIdx, &p->tint);
         float psize[3] = { p->size.x, p->size.y, p->size.z };
-        SetShaderValue(g_propShader, g_propLocSize, psize, SHADER_UNIFORM_VEC3);
+        int locSize = ULoc(g_propShader, "propSize");
+        if (locSize >= 0) SetShaderValue(g_propShader, locSize, psize, SHADER_UNIFORM_VEC3);
         float localMap = p->round ? 0.0f : 1.0f;
-        SetShaderValue(g_propShader, g_propLocLocal, &localMap, SHADER_UNIFORM_FLOAT);
-        Mesh mesh = p->round ? s_barrelMesh : (Mesh){ 0 };
-        if (!p->round) {
-            /* Unit cube is regenerated once and cached below. */
-            static Mesh cube = { 0 };
-            static bool cubeInit = false;
-            if (!cubeInit) { cube = GenMeshCube(1.0f, 1.0f, 1.0f); UploadMesh(&cube, false); cubeInit = true; }
-            DrawMesh(cube, s_propMat[tex], mat);
-        } else {
-            DrawMesh(mesh, s_propMat[tex], mat);
-        }
+        USetFloat(g_propShader, "localMap", localMap);
+        DrawMesh(p->round ? s_barrelMesh : s_cubeMesh, s_gpu[matIdx].prop, mat);
     }
-    float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-    SetShaderValue(g_propShader, g_propLocTint, white, SHADER_UNIFORM_VEC4);
 }
 
-/*
- * World_ZoneName —— 世界坐标 → 中文区域名（HUD 左上角显示 / 截图标注 / 调试）。
- *
- * 判定顺序（自上而下，范围有重叠时先命中者优先）：
- *   y<=7 且 x∈[14,25]            → 黑曜圣所（最北端竞技场）
- *   y∈[8,11] 且 x∈[18,21]        → 圣所石阶
- *   x<=10 且 y∈[12,24]           → 军械库（西翼）
- *   x>=30 且 y∈[11,25]           → 沉钟礼拜堂（东翼）
- *   y>=28                        → 黑曜前庭（南侧出生房）
- *   y∈[24,27] 且 x∈[18,21]       → 前庭走廊
- *   其余                          → 古堡大厅（中央圆形大厅）
- */
+/* ------------------------------------------------------------------------- */
+/* Data accessors                                                            */
+/* ------------------------------------------------------------------------- */
+const Atmosphere *World_Atmosphere(void) { return &s_atmo; }
+Vector3 World_SpawnPos(void) { return s_spawnPos; }
+float World_SpawnYaw(void) { return s_spawnYaw; }
+int World_PropDefCount(void) { return s_propDefCount; }
+const PropDef *World_PropDefAt(int i) { return (i >= 0 && i < s_propDefCount) ? &s_propDefs[i] : NULL; }
+int World_PickupDefCount(void) { return s_pickupDefCount; }
+const PickupDef *World_PickupDefAt(int i) { return (i >= 0 && i < s_pickupDefCount) ? &s_pickupDefs[i] : NULL; }
+int World_EnemySpawnCount(void) { return s_enemyDefCount; }
+const EnemySpawnDef *World_EnemySpawnAt(int i) { return (i >= 0 && i < s_enemyDefCount) ? &s_enemyDefs[i] : NULL; }
+int World_LandmarkCount(void) { return s_landmarkCount; }
+const LandmarkDef *World_LandmarkAt(int i) { return (i >= 0 && i < s_landmarkCount) ? &s_landmarks[i] : NULL; }
+
 const char *World_ZoneName(Vector3 pos)
 {
-    int x = (int)floorf(pos.x / CELL), y = (int)floorf(pos.z / CELL);
-
-    /* Obsidian shrine: the walled arena in the far north. */
-    if (y <= 7 && x >= 14 && x <= 25) return "黑曜圣所";
-    /* Stair flight and sealed gate wing. */
-    if (y >= 8 && y <= 11 && x >= 18 && x <= 21) return "圣所石阶";
-    /* West wing: the armory (SMG). */
-    if (x <= 10 && y >= 12 && y <= 24) return "军械库";
-    /* East wing: the bell chapel (shotgun). */
-    if (x >= 30 && y >= 11 && y <= 25) return "沉钟礼拜堂";
-    /* South: spawn chamber and its north-running corridor. */
-    if (y >= 28) return "黑曜前庭";
-    if (y >= 24 && x >= 18 && x <= 21) return "前庭走廊";
-    /* Everything left under the dome is the circular great hall. */
+    for (int i = 0; i < s_zoneCount; i++) {
+        const ZoneDef *z = &s_zones[i];
+        if (pos.x >= z->minX && pos.x < z->maxX && pos.z >= z->minZ && pos.z < z->maxZ) return z->name;
+    }
     return "古堡大厅";
 }

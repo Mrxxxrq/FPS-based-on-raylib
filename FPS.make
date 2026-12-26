@@ -125,6 +125,7 @@ GENERATED += $(OBJDIR)/enemy.o
 GENERATED += $(OBJDIR)/fx.o
 GENERATED += $(OBJDIR)/game.o
 GENERATED += $(OBJDIR)/hud.o
+GENERATED += $(OBJDIR)/json.o
 GENERATED += $(OBJDIR)/level.o
 GENERATED += $(OBJDIR)/main.o
 GENERATED += $(OBJDIR)/player.o
@@ -140,6 +141,7 @@ OBJECTS += $(OBJDIR)/enemy.o
 OBJECTS += $(OBJDIR)/fx.o
 OBJECTS += $(OBJDIR)/game.o
 OBJECTS += $(OBJDIR)/hud.o
+OBJECTS += $(OBJDIR)/json.o
 OBJECTS += $(OBJDIR)/level.o
 OBJECTS += $(OBJDIR)/main.o
 OBJECTS += $(OBJDIR)/player.o
@@ -230,6 +232,9 @@ $(OBJDIR)/game.o: src/game.c
 	@echo "$(notdir $<)"
 	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
 $(OBJDIR)/hud.o: src/hud.c
+	@echo "$(notdir $<)"
+	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
+$(OBJDIR)/json.o: src/json.c
 	@echo "$(notdir $<)"
 	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
 $(OBJDIR)/level.o: src/level.c

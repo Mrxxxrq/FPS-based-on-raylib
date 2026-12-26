@@ -34,6 +34,7 @@
 
 /* ---- 全局资源句柄（extern 声明见 game.h） ---------------------------------- */
 Texture2D g_texWorld[TEX_COUNT];
+Texture2D g_texNormal[TEX_COUNT];
 Texture2D g_texEnemyGuard, g_texEnemyElite, g_texSky;
 Texture2D g_texView[3];
 Texture2D g_texViewFire[3];
@@ -52,12 +53,11 @@ RenderTexture2D g_target;
 Mesh g_quadMesh;
 Material g_quadMat;
 
-/* ---- 着色器 uniform 位置缓存（避免每帧按字符串查找） ----------------------- */
-int g_locFogColor, g_locFogStart, g_locFogEnd, g_locFogDensity, g_locTint, g_locUvRect, g_locAlphaCut;
+/* ---- 着色器 uniform 位置缓存（避免每帧按字符串查找） -----------------------
+ * world / prop 的 uniform 句柄（含光源数组）由 world.c 按 shader.id 缓存。 */
 int g_sprLocFogColor, g_sprLocFogStart, g_sprLocFogEnd, g_sprLocFogDensity;
 int g_sprLocTint, g_sprLocUvRect, g_sprLocAlphaCut;
 int g_postTime, g_postDamage, g_postLowHealth, g_postMuzzle;
-int g_propLocFogColor, g_propLocFogStart, g_propLocFogEnd, g_propLocFogDensity, g_propLocTint, g_propLocSize, g_propLocLocal;
 
 /*
  * LoadTexPoint —— 载入像素风贴图：点采样（最近邻），不生成 mipmap。
@@ -84,6 +84,73 @@ static Texture2D LoadTexSmooth(const char *path)
     GenTextureMipmaps(&t);
     SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
     return t;
+}
+
+/*
+ * MakeNormalMap —— 由漫反射贴图的亮度生成切线空间法线贴图（运行时、仅启动时一次）。
+ *
+ * 现有素材只有 1K 漫反射照片，没有法线通道。这里把亮度当作高度场：先做 3×3 模糊
+ * 去掉 JPEG 噪点，再用中心差分求 dH/du、dH/dv，法线 = normalize(-dH/du·s, -dH/dv·s, 1)，
+ * 编码到 RGB。砖缝 / 木纹 / 石板凸起因此能在动态点光下产生真实的明暗起伏。
+ * 每个材质在 JSON 里用 normalStrength 控制强度（0 = 关闭）。
+ * 返回：带 mipmap、双线性、REPEAT 的法线贴图；失败返回 id==0。
+ */
+static Texture2D MakeNormalMap(const char *path)
+{
+    Texture2D result = { 0 };
+    Image img = LoadImage(path);
+    if (!img.data) { TraceLog(LOG_WARNING, "Normal map: cannot load %s", path); return result; }
+    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    int w = img.width, h = img.height;
+    unsigned char *px = (unsigned char *)img.data;
+    float *lum = (float *)malloc(sizeof(float) * (size_t)w * (size_t)h);
+    float *blur = (float *)malloc(sizeof(float) * (size_t)w * (size_t)h);
+    if (!lum || !blur) { free(lum); free(blur); UnloadImage(img); return result; }
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int i = (y * w + x) * 4;
+            lum[y * w + x] = (0.299f * px[i] + 0.587f * px[i + 1] + 0.114f * px[i + 2]) / 255.0f;
+        }
+    }
+    for (int y = 0; y < h; y++) {
+        int yu = (y + h - 1) % h, yd = (y + 1) % h;
+        for (int x = 0; x < w; x++) {
+            int xl = (x + w - 1) % w, xr = (x + 1) % w;
+            blur[y * w + x] = (lum[yu * w + xl] + 2.0f * lum[yu * w + x] + lum[yu * w + xr] +
+                              2.0f * lum[y * w + xl] + 4.0f * lum[y * w + x] + 2.0f * lum[y * w + xr] +
+                              lum[yd * w + xl] + 2.0f * lum[yd * w + x] + lum[yd * w + xr]) / 16.0f;
+        }
+    }
+    Image out = { 0 };
+    out.width = w; out.height = h; out.mipmaps = 1;
+    out.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+    out.data = MemAlloc((size_t)w * (size_t)h * 4);
+    unsigned char *op = (unsigned char *)out.data;
+    const float strength = 5.0f;
+    for (int y = 0; y < h; y++) {
+        int yu = (y + h - 1) % h, yd = (y + 1) % h;
+        for (int x = 0; x < w; x++) {
+            int xl = (x + w - 1) % w, xr = (x + 1) % w;
+            float dx = (blur[y * w + xr] - blur[y * w + xl]) * 0.5f;
+            float dy = (blur[yd * w + x] - blur[yu * w + x]) * 0.5f;
+            float nx = -dx * strength, ny = -dy * strength, nz = 1.0f;
+            float inv = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz);
+            int i = (y * w + x) * 4;
+            op[i + 0] = (unsigned char)(Clamp((nx * inv) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+            op[i + 1] = (unsigned char)(Clamp((ny * inv) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+            op[i + 2] = (unsigned char)(Clamp((nz * inv) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+            op[i + 3] = 255;
+        }
+    }
+    result = LoadTextureFromImage(out);
+    GenTextureMipmaps(&result);
+    SetTextureFilter(result, TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(result, TEXTURE_WRAP_REPEAT);
+    UnloadImage(out);
+    UnloadImage(img);
+    free(lum);
+    free(blur);
+    return result;
 }
 
 /*
@@ -265,6 +332,7 @@ void Assets_Load(void)
     for (int i = 0; i < TEX_COUNT; i++) {
         g_texWorld[i] = LoadTexSmooth(worldPaths[i]);
         SetTextureWrap(g_texWorld[i], TEXTURE_WRAP_REPEAT);
+        g_texNormal[i] = MakeNormalMap(worldPaths[i]);
     }
 
     /* --- 敌人与天空 --- */
@@ -401,27 +469,14 @@ void Assets_Load(void)
     g_musicOrgan.looping = true;
 
     /* --- 着色器：路径相对 resources/ ---
-     * world.fs  顶点色由世界网格烘焙好光照，片元只乘贴图 + 雾 + 全局 tint
-     * prop.fs   道具盒体按局部坐标平铺，再乘 World_LightAt 的 tint 与雾
+     * world.fs  静态世界 / 门：法线贴图 + 动态点光（漫反射 + 高光）+ 自发光 + 雾
+     * prop.fs   道具：三向投影 UV + 同一套动态光照 + 法线贴图 + 雾
      * sprite.fs billboard：uvRect 子图采样 + alphaCut 镂空 + 雾
      * post.fs   放大 + 暗角 / 扫描线 / 受伤红闪 / 低血脉冲 / 枪口闪 */
     g_worldShader = LoadShader("shaders/world.vs", "shaders/world.fs");
     g_propShader = LoadShader("shaders/prop.vs", "shaders/prop.fs");
     g_spriteShader = LoadShader("shaders/sprite.vs", "shaders/sprite.fs");
     g_postShader = LoadShader("shaders/post.vs", "shaders/post.fs");
-    g_locFogColor = GetShaderLocation(g_worldShader, "fogColor");
-    g_locFogStart = GetShaderLocation(g_worldShader, "fogStart");
-    g_locFogEnd = GetShaderLocation(g_worldShader, "fogEnd");
-    g_locFogDensity = GetShaderLocation(g_worldShader, "fogDensity");
-    g_locTint = GetShaderLocation(g_worldShader, "tint");
-
-    g_propLocFogColor = GetShaderLocation(g_propShader, "fogColor");
-    g_propLocFogStart = GetShaderLocation(g_propShader, "fogStart");
-    g_propLocFogEnd = GetShaderLocation(g_propShader, "fogEnd");
-    g_propLocFogDensity = GetShaderLocation(g_propShader, "fogDensity");
-    g_propLocTint = GetShaderLocation(g_propShader, "tint");
-    g_propLocSize = GetShaderLocation(g_propShader, "propSize");
-    g_propLocLocal = GetShaderLocation(g_propShader, "localMap");
 
     g_sprLocFogColor = GetShaderLocation(g_spriteShader, "fogColor");
     g_sprLocFogStart = GetShaderLocation(g_spriteShader, "fogStart");
@@ -454,7 +509,10 @@ void Assets_Load(void)
  */
 void Assets_Unload(void)
 {
-    for (int i = 0; i < TEX_COUNT; i++) UnloadTexture(g_texWorld[i]);
+    for (int i = 0; i < TEX_COUNT; i++) {
+        UnloadTexture(g_texWorld[i]);
+        if (g_texNormal[i].id > 0) UnloadTexture(g_texNormal[i]);
+    }
     UnloadTexture(g_texEnemyGuard); UnloadTexture(g_texEnemyElite); UnloadTexture(g_texSky);
     for (int i = 0; i < 3; i++) { UnloadTexture(g_texView[i]); UnloadTexture(g_texViewFire[i]); UnloadTexture(g_texWeaponUI[i]); }
     UnloadTexture(g_texViewB[2]);

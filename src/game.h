@@ -53,11 +53,11 @@
 #define RENDER_W 640
 #define RENDER_H 400
 
-/* 地图格子尺寸：一格 2.2 m × 2.2 m，墙高 4.4 m。
- * 因此一格墙面正好是 1:2 的竖长方形 —— 所有门的贴图都按 512×1024 制作。 */
+/* 关卡 v2：数据驱动 + 真实 3D 几何（resources/levels/obsidian_keep.json，单位米）。
+ * CELL / MAP_W / MAP_H 现在只用于「敌人寻路格子」与区域换算（一格 2.2 m）。
+ * 世界本身不再由字符网格描述：墙体 / 地板 / 天花板是任意尺寸的盒体，阶梯是
+ * 参数化楼梯（坡面碰撞 + 台阶渲染），每个房间可以有自己的层高。 */
 #define CELL 2.2f
-#define WALL_HEIGHT 4.4f
-/* 地图为固定 40×36 的字符网格（见 resources/maps/castle.map 与 world.c） */
 #define MAP_W 40
 #define MAP_H 36
 #define TAU 6.28318530718f
@@ -70,16 +70,27 @@
 #define MAX_FX_MARKS 24       /* 弹孔 / 命中贴花（Impact）池 */
 #define MAX_GORE_SPRITES 24   /* 血花 billboard 池 */
 #define MAX_TRACERS 40        /* 子弹曳光池 */
-#define MAX_TORCHES 56        /* 火把 / 火盆光源池 */
-#define MAX_PROPS 96          /* 道具（箱 / 桶 / 柱 / 长椅 …）池 */
-#define MAX_EXTRA_LIGHTS 8    /* 额外的点光源（彩窗月光等） */
+#define MAX_TORCHES 64        /* 火把 / 火盆精灵池 */
+#define MAX_PROPS 128         /* 道具（箱 / 桶 / 柱 / 长椅 …）池 */
 #define MAX_MESSAGES 5        /* 屏幕中央浮动消息条数 */
-#define MAX_WORLD_BATCHES 32  /* 世界静态网格按贴图合并的批次数上限 */
+#define MAX_WORLD_LIGHTS 96   /* 关卡光源上限（火把 / 火盆 / 补光） */
+#define MAX_GPU_LIGHTS 64     /* 一次提交到着色器的光源数量（与 shader 中 MAX_LIGHTS 一致） */
+#define MAX_LEVEL_MATERIALS 40
+#define MAX_BRUSHES 384
+#define MAX_DOORS 16
+#define MAX_ZONES 16
+#define MAX_LANDMARKS 12
+#define MAX_PROP_DEFS 160
+#define MAX_PICKUP_DEFS 80
+#define MAX_ENEMY_SPAWNS 32
+#define MAX_DOOR_NAV_CELLS 8
 
 /* 玩家碰撞与视高 */
 #define PLAYER_RADIUS 0.30f       /* 圆柱碰撞半径（米） */
 #define PLAYER_EYE 1.65f          /* 站立视点高度（米） */
 #define PLAYER_CROUCH_EYE 1.12f   /* 下蹲视点高度（米） */
+#define PLAYER_BODY_HEIGHT 1.80f  /* 站立碰撞高度（米） */
+#define PLAYER_STEP_HEIGHT 0.36f  /* 可直接迈上的最大台阶高度（米） */
 
 /* 资源路径约定（模板 resource_dir.h）：
  *   main() 在启动时调用 SearchAndSetResourceDir("resources")，它会把进程
@@ -256,23 +267,98 @@ extern char g_screenshotDir[SHOT_DIR_MAX];
 /* 关卡数据                                                                   */
 /* ------------------------------------------------------------------------- */
 
-/* 静态点光源：火把 / 火盆 / 彩窗月光。World_LightAt 会对它们做距离衰减求和，
- * 用于烘焙到世界网格顶点色（不是实时光照，见 world.c 的顶点色烘焙说明）。 */
-typedef struct StaticLight {
+/* 动态点光源（火把 / 火盆 / 彩窗冷光 / 传送门辉光）。
+ * 由 world.c 每帧把颜色 × 当前强度提交给 world/prop 着色器，片元逐像素做
+ * 距离衰减的漫反射 + 高光；不再烘焙到顶点色。 */
+typedef struct WorldLight {
     Vector3 pos;          /* 世界坐标（米） */
-    Color color;          /* 光色（RGB） */
+    Vector3 color;        /* 线性光色 0..1 */
     float radius;         /* 影响半径（米） */
-    float intensity;      /* 强度系数（1.0 为基准） */
-} StaticLight;
+    float intensity;      /* 强度 */
+    float flicker;        /* 火焰闪烁幅度 0..1 */
+    float seed;           /* 闪烁相位 */
+    float current;        /* 本帧实际强度（含闪烁） */
+} WorldLight;
 
-/* 火把 / 火盆：带精灵贴图的静态光源。brazier=true 时为落地火盆（无壁挂）。 */
+/* 火把 / 火盆的精灵锚点（真正的光照在 g_worldLights 里；这里驱动火焰 billboard）。 */
 typedef struct Torch {
-    Vector3 pos;          /* 托架底端锚点（格坐标换算后的世界坐标） */
+    Vector3 pos;          /* 托架 / 火盆底端锚点（世界坐标） */
     float scale;
     bool brazier;
-    StaticLight light;
-    float seed;           /* 用于火焰闪烁 / 精灵随机相位 */
+    float seed;
 } Torch;
+
+/* ---- 关卡 v2 的几何与数据定义（由 resources/levels/*.json 解析而来） ---- */
+typedef enum BrushKind { BRUSH_BOX = 0, BRUSH_STAIRS } BrushKind;
+/* SOLID：墙 / 柱等阻挡盒；FLOOR：可行走平台，顶面参与「地面高度」查询；
+ * CEILING：只挡视线 / 子弹的天花板；TRIM：纯装饰（梁、线脚），不参与碰撞。 */
+typedef enum BrushRole { ROLE_SOLID = 0, ROLE_FLOOR, ROLE_CEILING, ROLE_TRIM } BrushRole;
+typedef enum BrushHighSide { HIGH_NORTH = 0, HIGH_SOUTH, HIGH_WEST, HIGH_EAST } BrushHighSide;
+
+typedef struct Brush {
+    int kind;             /* BrushKind */
+    int role;             /* BrushRole */
+    Vector3 min, max;     /* 包围盒（楼梯：min.y = 低端高度，max.y = 高端高度） */
+    int material;         /* 关卡材质下标 */
+    bool collide;         /* 是否参与射线 / 移动碰撞 */
+    int steps;            /* 楼梯：渲染的台阶数 */
+    int highSide;         /* 楼梯：高端朝向 HIGH_* */
+    char group[24];       /* 来源分组（文档 / 调试） */
+} Brush;
+
+typedef struct LevelMaterial {
+    char name[32];
+    int tex;              /* WorldTexId（g_texWorld / g_texNormal 下标） */
+    float roughness;
+    float metalness;
+    float normalStrength; /* 法线贴图强度（0 = 关闭） */
+    float uvMeters;       /* 世界坐标平铺：多少米对应一次贴图重复 */
+    float emissive;       /* 自发光强度 */
+    bool uvFit;           /* true：每个面把贴图 0..1 贴满（彩窗 / 门） */
+    float tint[3];        /* 材质基色（线性乘数） */
+} LevelMaterial;
+
+typedef struct ZoneDef { char name[32]; float minX, minZ, maxX, maxZ; } ZoneDef;
+typedef enum LandmarkKind { LANDMARK_BANNER = 0, LANDMARK_PORTAL } LandmarkKind;
+typedef struct LandmarkDef {
+    int kind;
+    Vector3 pos;          /* 精灵底边锚点 */
+    float w, h;           /* 尺寸（米） */
+    Vector3 trigger;      /* 传送门：胜利判定中心 */
+    float triggerRadius;
+} LandmarkDef;
+
+/* 大气 / 后处理基准参数（来自 JSON atmosphere） */
+typedef struct Atmosphere {
+    float ambientSky[3];
+    float ambientGround[3];
+    float fogColor[3];
+    float fogStart, fogEnd, fogDensity, exposure;
+} Atmosphere;
+
+/* 道具模板（JSON → 每次重新开局实例化到 g_props[]） */
+typedef struct PropDef {
+    int kind;             /* 0 = block 自定义固定物，1 = crate，2 = barrel，3 = bench */
+    Vector3 pos, size;
+    int material;         /* LevelMaterial 下标 */
+    bool solid, round;
+    Color tint;
+    float hp;
+    int mat;              /* PROP_MAT_* */
+    int loot;             /* LOOT_*（0 无） */
+} PropDef;
+typedef struct PickupDef { PickupKind kind; Vector3 pos; } PickupDef;
+typedef struct EnemySpawnDef { EnemyType type; Vector3 pos; float yawDeg; } EnemySpawnDef;
+
+/* 射线完整命中信息（交互 / 未来弹道系统用） */
+typedef struct WorldHit {
+    bool hit;
+    float dist;
+    Vector3 normal;
+    bool wall;            /* 墙 / 道具等实体表面（非地板 / 天花） */
+    int propIndex;        /* >=0：命中实心道具 */
+    int doorIndex;        /* >=0：命中关闭的门 */
+} WorldHit;
 
 /* 道具表面材质：影响子弹命中火花 / 碎片颜色 / 破坏音效的分类。 */
 enum { PROP_MAT_STONE = 0, PROP_MAT_WOOD, PROP_MAT_METAL };
@@ -285,7 +371,7 @@ enum { PROP_MAT_STONE = 0, PROP_MAT_WOOD, PROP_MAT_METAL };
 typedef struct Prop {
     Vector3 pos;          /* 中心 XZ + 底部 Y（世界米；始终贴在支撑面上） */
     Vector3 size;         /* 完整长宽高（米） */
-    int tex;              /* WorldTexId（TEX_CRATE / TEX_BARREL / 各种墙地贴图可复用） */
+    int material;         /* LevelMaterial 下标 */
     bool solid;           /* 是否阻挡移动与子弹（false = 纯装饰，如地毯块？当前摆件都为 true） */
     bool round;           /* true = 用圆柱网格（油桶），false = 立方体 */
     Color tint;           /* 乘到贴图上的基色（调色用） */
@@ -454,8 +540,8 @@ typedef struct Player {
     float lastDamageTime; /* 上次受伤时刻（HUD 低血预警 / 回血用） */
 
     int sigils;           /* 已收集的黑曜圣印数（0..3） */
-    int interactKind;     /* 准星指向的可交互物：0 无，1 木门，2 铁闸未解锁，3 铁闸可开，4 密墙 */
-    int interactCx, interactCy;     /* 交互目标格坐标 */
+    int interactKind;     /* 准星指向的可交互物：0 无，1 木门，2 铁闸未解锁，3 铁闸可开 */
+    int interactDoor;     /* 交互目标：门的下标（-1 无） */
     char interactPrompt[128];       /* 准星下方提示文本 */
     float adrPitch;       /* 遗留字段（枪械摇摆），当前未使用 */
     int switchTarget;     /* 切枪目标槽位 */
@@ -541,17 +627,13 @@ extern const WeaponDef g_weaponDefs[3];
 /* 跨模块共享的全局变量（定义在各自所属的 .c 中）                              */
 /* ------------------------------------------------------------------------- */
 
-extern char g_map[MAP_H][MAP_W + 1];        /* world.c：地图字符网格（行 = y，列 = x），开门会改写为地板字符 */
-extern bool g_doorOpen[MAP_W][MAP_H];       /* world.c：门 / 铁闸是否已打开（索引 [x][y]，注意与 g_map 顺序相反） */
-extern char g_doorFloor[MAP_W][MAP_H];      /* world.c：门打开后继承的地板字符（World_LoadMap 时按邻居决定） */
-
 extern Player g_player;                     /* player.c */
 extern Enemy g_enemies[MAX_ENEMIES];        /* enemy.c */
 extern int g_enemyCount;                    /* enemy.c：g_enemies 中已激活数量（可能含阵亡） */
-extern Torch g_torches[MAX_TORCHES];        /* level.c：火把 / 火盆表 */
-extern int g_torchCount;                    /* level.c */
-extern StaticLight g_extraLights[MAX_EXTRA_LIGHTS]; /* level.c：额外点光源（彩窗等） */
-extern int g_extraLightCount;               /* level.c */
+extern Torch g_torches[MAX_TORCHES];        /* world.c：火把 / 火盆精灵表 */
+extern int g_torchCount;                    /* world.c */
+extern WorldLight g_worldLights[MAX_WORLD_LIGHTS]; /* world.c：动态光源 */
+extern int g_worldLightCount;               /* world.c */
 extern Prop g_props[MAX_PROPS];             /* level.c / world.c 共用：道具数组 */
 extern int g_propCount;                     /* 当前道具数量（World_PruneProps 会压缩） */
 extern Pickup g_pickups[MAX_PICKUPS];       /* fx.c */
@@ -564,6 +646,7 @@ extern Message g_messages[MAX_MESSAGES];    /* fx.c */
 /* ------------------------------------------------------------------------- */
 
 extern Texture2D g_texWorld[TEX_COUNT];      /* 21 张世界贴图（按 WorldTexId 索引） */
+extern Texture2D g_texNormal[TEX_COUNT];     /* 由上面每张漫反射贴图的亮度生成的法线贴图 */
 extern Texture2D g_texEnemyGuard;            /* 守卫精灵图集（多行多列，Enemy_GetFrame 选格） */
 extern Texture2D g_texEnemyElite;            /* 精锐 / 审判官精灵图集 */
 extern Texture2D g_texSky;                   /* 天空全景（旧版户外场景遗留，当前室内居多） */
@@ -595,18 +678,16 @@ extern Font g_fontHeading;
 extern Sound g_sfx[SFX_COUNT];
 extern Music g_musicAmbient;                 /* 环境氛围循环（当前未在主循环播放） */
 extern Music g_musicOrgan;                   /* 管风琴 BGM（当前未在主循环播放） */
-extern Shader g_worldShader;                 /* 世界静态网格：顶点色烘焙光照 + 雾 + tint */
+extern Shader g_worldShader;                 /* 世界静态网格 / 门：法线贴图 + 动态点光 + 雾 */
 extern Shader g_spriteShader;                /* billboard 精灵：雾 + uvRect + alphaCut */
-extern Shader g_propShader;                  /* 道具：局部坐标三向平铺 + 世界坐标烘焙光照 + 雾 */
+extern Shader g_propShader;                  /* 道具：三向投影 UV + 动态点光 + 法线贴图 + 雾 */
 extern Shader g_postShader;                  /* 后处理：低分辨率放大 + 暗角 / 受伤 / 低血 / 枪口闪 */
 extern RenderTexture2D g_target;             /* 640×400 低分辨率渲染目标 */
 extern Camera3D g_renderCam;                 /* 当前帧的渲染相机（render.c 设置，各 Draw 函数共享） */
 extern Mesh g_quadMesh;                      /* 单位 billboard 四边形（底边中心为原点） */
 extern Material g_quadMat;                   /* billboard 材质（绑定 g_spriteShader） */
-/* 着色器 uniform 句柄（GetShaderLocation 缓存，避免每帧按名字查询） */
-extern int g_locFogColor, g_locFogStart, g_locFogEnd, g_locFogDensity, g_locTint; /* world.fs */
-extern int g_locUvRect, g_locAlphaCut;       /* 声明保留；sprite 版本见下 */
-extern int g_propLocFogColor, g_propLocFogStart, g_propLocFogEnd, g_propLocFogDensity, g_propLocTint, g_propLocSize, g_propLocLocal; /* prop.fs */
+/* 着色器 uniform 句柄（GetShaderLocation 缓存，避免每帧按名字查询）
+ * world / prop 的 uniform 句柄由 world.c 按 shader.id 内部缓存（World_SetupShader）。 */
 extern int g_sprLocFogColor, g_sprLocFogStart, g_sprLocFogEnd, g_sprLocFogDensity; /* sprite.fs */
 extern int g_sprLocTint, g_sprLocUvRect, g_sprLocAlphaCut;                         /* sprite.fs */
 extern int g_postTime, g_postDamage, g_postLowHealth, g_postMuzzle;                /* post.fs */
@@ -627,55 +708,76 @@ void Assets_PlaySfx(SfxId id, float volume);
 void Assets_PlaySfxPitch(SfxId id, float volume, float pitch);
 
 /* ------------------------------------------------------------------------- */
-/* world.c —— 地图网格、碰撞、寻路阻挡、视线 / 射线、顶点烘焙光照、世界网格      */
+/* world.c —— 数据驱动关卡加载、3D 碰撞与高度、射线、动态门、寻路、动态光照、网格 */
 /* ------------------------------------------------------------------------- */
 
-/* 读取字符地图并初始化门状态 / 门后地板字符。返回 false 表示文件打不开。 */
-bool World_LoadMap(const char *path);
+/* 读取 resources/levels/*.json，重建材质 / 静态网格 / 门 / 光源 / 寻路表。
+ * 每次 Level_ReloadLayoutAndSpawn 都会调用（重新开局会复位所有门的状态）。 */
+bool World_LoadLevel(const char *path);
 bool World_InBounds(int cx, int cy);
-/* 取格字符：越界返回 '#'（当成实墙）。注意 g_map 索引是 [y][x]。 */
-char World_Cell(int cx, int cy);
-bool World_IsFloorChar(char c);        /* 是否为可行走地板字符（., _ w ; : r = ） */
-bool World_IsWallChar(char c);         /* 是否为墙 / 门 / 铁闸 / 窗 / 密墙字符 */
-bool World_IsOutdoorCell(int cx, int cy); /* 仅 '.' 算露天（不生成天花板） */
-bool World_CellBlocks(int cx, int cy); /* 该格当前是否阻挡移动 / 子弹（已开的门不算） */
-bool World_NavBlocked(int cx, int cy); /* 敌人寻路用：墙 / 门 / 铁闸 / 实心道具均不可走 */
-/* 圆形碰撞体在 (x,z) 处是否撞到墙或实心道具（滑步移动用） */
-bool World_BlockedAt(float x, float z, float radius);
-/* 尝试带碰撞滑动地把 actor 从 pos 移动 (dx,dz)；返回是否发生碰撞 */
-bool World_MoveActor(Vector3 *pos, float dx, float dz, float radius);
-/* 地板字符 → 地板贴图编号；天花板字符映射：木地板房间用木顶，其余石顶 */
-int World_FloorTexChar(char c);
-int World_CeilTexForFloor(char c);
-/* 烘焙光照查询：返回该世界坐标处的环境光颜色（室内基础光 + 火把 / 火盆 / 额外光源） */
-Color World_LightAt(Vector3 p, bool outdoor);
-/* 重建敌人 BFS 距离场（寻路用，门 / 道具变化后由 World_OpenArea / World_PruneProps 调用） */
+bool World_NavBlocked(int cx, int cy);   /* 敌人寻路用：墙 / 关闭的门 / 实心道具均不可走 */
 void World_RebuildNav(void);
-/* 按当前 g_map / g_doorOpen 重新合并生成世界静态网格（开门后调用） */
-void World_RebuildVisuals(void);
-/* 打开某个门 / 铁闸 / 密墙（由 Player_Interact 调用）：改 g_map 为地板并重建网格与寻路 */
-void World_OpenArea(int cx, int cy);
-/* 3D 射线检测（兼容旧签名，等价于 World_RaycastEx 且不关心道具索引）：
- * 返回命中距离；outHit / outWall / outNormal 可选。 */
+
+/* ---- 高度 / 碰撞（真实 Y 轴；CELL/MAP 只用于寻路与区域） ---- */
+/* 查询 (x,z) 处不高于 maxY 的最高可行走面（FLOOR 盒体顶面 / 楼梯坡面）。
+ * outFound 可为 NULL；找不到返回 -1000。 */
+float World_GroundY(float x, float z, float maxY, bool *outFound);
+/* 圆柱 (x,z,radius) 在竖直区间 [y0,y1] 内是否撞到静态实体 / 关闭的门 / 实心道具。 */
+bool World_BlockedAt3D(float x, float z, float radius, float y0, float y1);
+/* 地面移动（玩家）：分轴尝试，允许迈上不超过 stepUp 的台阶/楼梯并贴地。 */
+bool World_TryStepMove(Vector3 *pos, float dx, float dz, float radius, float bodyHeight, float stepUp);
+/* 空中移动（玩家跳跃时）：只看身体区间的阻挡，不改 pos->y。 */
+bool World_AirMove(Vector3 *pos, float dx, float dz, float radius, float bodyHeight);
+/* 敌人 / 测试行走：分轴滑动并随时贴合脚下地面高度（含楼梯）。参数是脚底中心位置。 */
+bool World_MoveActor(Vector3 *pos, float dx, float dz, float radius);
+/* 脚下表面的脚步分类：0 = 石，1 = 木，2 = 地毯（玩家脚步 / 开火环境音按它选音效）。 */
+int World_SurfaceKindAt(float x, float z, float feetY);
+
+/* ---- 动态门 ---- */
+void World_UpdateDoors(float dt);         /* 每帧推进开门动画（木门旋转 / 铁闸上升） */
+int World_DoorCount(void);
+int World_FindDoor(const char *id);
+bool World_DoorIsOpen(int idx);           /* 已开始打开或已完全打开（不再阻挡） */
+bool World_DoorIsFullyOpen(int idx);
+bool World_DoorIsClosed(int idx);
+bool World_DoorIsGate(int idx);
+const char *World_DoorId(int idx);
+const char *World_DoorLabel(int idx);
+Vector3 World_DoorCenter(int idx);
+void World_OpenDoor(int idx);             /* 开始开门动画并刷新寻路 */
+
+/* ---- 射线 ---- */
+/* 完整命中信息（静态几何 / 关闭的门 / 实心道具），返回最近命中距离（未命中返回 maxDist）。 */
+float World_RaycastFull(Vector3 origin, Vector3 dir, float maxDist, WorldHit *out);
 float World_Raycast(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal);
-/* 扩展版 3D 射线：同时返回命中的可破坏 / 可阻挡道具下标（无则 -1）；
- * 若道具被地板 / 天花板遮挡则 outProp 仍为 -1。 */
 float World_RaycastEx(Vector3 origin, Vector3 dir, float maxDist, bool *outHit, bool *outWall, Vector3 *outNormal, int *outProp);
-/* 对道具造成伤害：扣血、触发抖动；归零时标记销毁、生成碎片 / 尘 / 破碎音效并调用
- * Level_OnPropDestroyed 掉落补给（见 world.c 顶部说明）。 */
-void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir);
-/* 每帧（STATE_PLAYING 内）压缩移除 hp==0 的道具、衰减抖动计时，必要时重建寻路 */
-void World_PruneProps(float dt);
-/* 只对墙 / 门 / 铁闸做射线检测（敌人视线、AI 射击用），返回命中距离 */
 float World_RaycastWalls(Vector3 origin, Vector3 dir, float maxDist, bool *outHit);
-/* 两点之间是否没有墙体遮挡（敌人 hasLOS 判定用，不含道具） */
 bool World_HasLOS(Vector3 a, Vector3 b);
-/* 绘制世界静态批次（墙 / 地 / 顶 / 门窗），由 render.c 调用 */
-void World_DrawBatches(void);
-/* 绘制全部道具（使用 prop.fs，局部坐标平铺 + 光照 tint + 受击抖动） */
+
+/* ---- 道具 ---- */
+void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir);
+void World_PruneProps(float dt);
 void World_DrawProps(void);
-bool World_PointIndoor(float x, float z);
-/* 世界坐标 → 中文区域名（HUD 左上角显示）：黑曜圣所 / 圣所石阶 / 军械库 / 沉钟礼拜堂 / 黑曜前庭 / 前庭走廊 / 古堡大厅 */
+
+/* ---- 渲染 ---- */
+void World_DrawBatches(void);             /* 静态世界（按材质分批的 Mesh） */
+void World_DrawDoors(void);               /* 动态门（旋转木门 / 上升铁闸） */
+void World_SetupShader(Shader sh, const Camera3D *cam, float time);
+void World_SetShaderFogDensity(Shader sh, float density);
+
+/* ---- 关卡数据访问（level.c / player.c / render.c 用） ---- */
+const Atmosphere *World_Atmosphere(void);
+Vector3 World_SpawnPos(void);
+float World_SpawnYaw(void);
+int World_PropDefCount(void);
+const PropDef *World_PropDefAt(int i);
+int World_PickupDefCount(void);
+const PickupDef *World_PickupDefAt(int i);
+int World_EnemySpawnCount(void);
+const EnemySpawnDef *World_EnemySpawnAt(int i);
+int World_LandmarkCount(void);
+const LandmarkDef *World_LandmarkAt(int i);
+/* 世界坐标 → 中文区域名（HUD 左上角显示）；按 JSON zones 顺序匹配。 */
 const char *World_ZoneName(Vector3 pos);
 
 /* ------------------------------------------------------------------------- */
@@ -707,9 +809,9 @@ void FX_UpdateMarks(float dt);
 void Impacts_Reset(void);                              /* 清空弹孔 / 贴花（新开局） */
 
 void Pickups_Reset(void);                              /* 清空拾取物（重载关卡时） */
-/* 按格坐标生成拾取物（Level 固定布置用）：pos = (cellX*CELL, baseY, cellZ*CELL) */
-bool Pickup_Spawn(PickupKind kind, float cellX, float cellZ, float baseY);
-/* 按世界坐标生成拾取物（掉落用）：会自动把卡进墙里的落点推到 0.6m 外的空地 */
+/* 按世界坐标（x, 底部高度, z）生成拾取物（关卡固定布置用）。 */
+bool Pickup_Spawn(PickupKind kind, Vector3 pos);
+/* 按世界坐标生成掉落拾取物：自动贴到脚下地面，并把卡进墙里的落点推到 0.6m 外的空地 */
 void Pickup_SpawnWorld(PickupKind kind, Vector3 pos);
 /* 按敌人类型掉落（守卫 / 精锐 / 审判官各自概率与列表） */
 void Pickup_DropLoot(Vector3 pos, EnemyType type);
@@ -722,8 +824,8 @@ void Pickup_DrawAll(Camera3D cam, Vector3 camPos, float time);
 /* ------------------------------------------------------------------------- */
 
 void Enemy_ResetAll(void);                              /* 清空敌人表（重载关卡时） */
-/* 生成敌人：type 类型、格子坐标 (cellX,cellZ)、初始朝向 yawDeg（度） */
-bool Enemy_Spawn(EnemyType type, float cellX, float cellZ, float yawDeg);
+/* 生成敌人：type 类型、脚底世界坐标 pos、初始朝向 yawDeg（度） */
+bool Enemy_Spawn(EnemyType type, Vector3 pos, float yawDeg);
 /* 每帧驱动所有敌人：状态机、移动、开火、动画帧、死亡结算 */
 void Enemy_UpdateAll(float dt);
 /* 对敌人造成伤害（玩家子弹调用）：head 是否爆头（乘 g_weaponDefs 的倍率 + 判定），
@@ -751,9 +853,6 @@ void Level_ResetDynamic(void);                          /* 清空动态对象（
 void Level_ReloadLayoutAndSpawn(void);
 /* 道具被打碎时按 p->loot 查掉落表，在 at 处生成补给（木箱 / 油桶 / 长椅各有表） */
 void Level_OnPropDestroyed(const Prop *p, Vector3 at);
-Vector3 Level_CellPos(float cx, float cz);              /* 格坐标 → 世界坐标 (cx*CELL, 0, cz*CELL) */
-float Level_CellX(float cx);
-float Level_CellZ(float cz);
 const char *Level_PickupTexPath(PickupKind kind);       /* 拾取物贴图路径（assets.c 加载用） */
 
 /* ------------------------------------------------------------------------- */

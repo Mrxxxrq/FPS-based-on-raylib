@@ -137,13 +137,14 @@ void Enemy_ResetAll(void)
 }
 
 /*
- * Enemy_Spawn —— 在格坐标 (cellX, cellZ) 生成一名敌人，初始朝向 yawDeg（度）。
+ * Enemy_Spawn —— 在脚底世界坐标 pos 生成一名敌人，初始朝向 yawDeg（度）。
  * 从 g_enemies[] 找第一个 active == false 的槽位；按 s_defs[type] 填入属性，
  * 半径 = 0.36*scale，身高 = 1.86*scale；随机化冷却、待机摆动相位与动画相位。
+ * 位置高度会吸附到脚下可行走面（圣所高台上的敌人因此自动位于 +2.8 m）。
  * 返回：false = 类型非法或敌人池已满（MAX_ENEMIES 40）。
- * 调用者：level.c 的 SpawnAllEntities()。
+ * 调用者：level.c 的 Level_ReloadLayoutAndSpawn()。
  */
-bool Enemy_Spawn(EnemyType type, float cellX, float cellZ, float yawDeg)
+bool Enemy_Spawn(EnemyType type, Vector3 pos, float yawDeg)
 {
     if (type < 0 || type > ENEMY_INQUISITOR) return false;
     Enemy *e = NULL;
@@ -156,7 +157,12 @@ bool Enemy_Spawn(EnemyType type, float cellX, float cellZ, float yawDeg)
     e->active = true;
     e->type = type;
     e->state = EST_IDLE;
-    e->pos = (Vector3){ cellX * CELL, 0.0f, cellZ * CELL };
+    e->pos = pos;
+    {
+        bool found = false;
+        float gy = World_GroundY(pos.x, pos.z, pos.y + 0.8f, &found);
+        if (found) e->pos.y = gy;
+    }
     e->facingYaw = yawDeg * DEG2RAD;
     e->homeYaw = e->facingYaw;
     e->hp = e->maxHp = def->hp;

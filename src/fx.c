@@ -588,20 +588,18 @@ void Pickups_Reset(void)
 }
 
 /*
- * Pickup_Spawn —— 在指定格子处生成一个固定拾取物。
- * 参数：kind 种类；cellX / cellZ 格坐标（内部乘 CELL 转世界坐标）；
- *       baseY 底部高度（米，圣印放在台面上时 > 0）。
+ * Pickup_Spawn —— 在指定世界坐标（x, 底部高度 y, z）生成一个关卡固定拾取物。
  * 返回：false = 池已满（MAX_PICKUPS 72）。
- * 调用者：level.c 的 SpawnAllEntities()。
+ * 调用者：level.c 的 Level_ReloadLayoutAndSpawn()。
  */
-bool Pickup_Spawn(PickupKind kind, float cellX, float cellZ, float baseY)
+bool Pickup_Spawn(PickupKind kind, Vector3 pos)
 {
     for (int i = 0; i < MAX_PICKUPS; i++) {
         Pickup *p = &g_pickups[i];
         if (p->active) continue;
         p->active = true;
         p->kind = kind;
-        p->pos = (Vector3){ cellX * CELL, baseY, cellZ * CELL };
+        p->pos = pos;
         p->phase = (float)(rand() % 628) * 0.01f;
         p->age = 0.0f;
         return true;
@@ -622,14 +620,24 @@ void Pickup_SpawnWorld(PickupKind kind, Vector3 pos)
         if (p->active) continue;
         p->active = true;
         p->kind = kind;
-        p->pos = (Vector3){ pos.x, 0.04f, pos.z };
-        /* nudge drops off walls a little */
-        if (World_BlockedAt(p->pos.x, p->pos.z, 0.3f)) {
-            Vector3 q = p->pos;
-            if (!World_BlockedAt(q.x + 0.6f, q.z, 0.25f)) p->pos.x += 0.6f;
-            else if (!World_BlockedAt(q.x - 0.6f, q.z, 0.25f)) p->pos.x -= 0.6f;
-            else if (!World_BlockedAt(q.x, q.z + 0.6f, 0.25f)) p->pos.z += 0.6f;
-            else if (!World_BlockedAt(q.x, q.z - 0.6f, 0.25f)) p->pos.z -= 0.6f;
+        /* snap to the walkable surface under the drop point (keeps plateau height) */
+        bool found = false;
+        float gy = World_GroundY(pos.x, pos.z, pos.y + 0.75f, &found);
+        if (!found) { p->active = false; continue; }
+        p->pos = (Vector3){ pos.x, gy + 0.04f, pos.z };
+        /* nudge drops off walls / solid props a little */
+        if (World_BlockedAt3D(p->pos.x, p->pos.z, 0.30f, gy + 0.08f, gy + 0.85f)) {
+            static const float ox[4] = { 0.6f, -0.6f, 0.0f, 0.0f };
+            static const float oz[4] = { 0.0f, 0.0f, 0.6f, -0.6f };
+            for (int k = 0; k < 4; k++) {
+                float nx = pos.x + ox[k], nz = pos.z + oz[k];
+                bool f2 = false;
+                float gy2 = World_GroundY(nx, nz, gy + 0.35f, &f2);
+                if (f2 && !World_BlockedAt3D(nx, nz, 0.25f, gy2 + 0.08f, gy2 + 0.85f)) {
+                    p->pos = (Vector3){ nx, gy2 + 0.04f, nz };
+                    break;
+                }
+            }
         }
         p->phase = (float)(rand() % 628) * 0.01f;
         p->age = 0.0f;
@@ -662,9 +670,9 @@ void Pickup_DropLoot(Vector3 pos, EnemyType type)
             else Pickup_SpawnWorld(PICKUP_AMMO_SHELLS, pos);
         }
     } else {
-        Pickup_SpawnWorld(PICKUP_HEALTH_L, (Vector3){ pos.x + 0.7f, 0, pos.z });
-        Pickup_SpawnWorld(PICKUP_ARMOR, (Vector3){ pos.x - 0.7f, 0, pos.z });
-        Pickup_SpawnWorld(PICKUP_AMMO_SMG, (Vector3){ pos.x, 0, pos.z + 0.7f });
+        Pickup_SpawnWorld(PICKUP_HEALTH_L, (Vector3){ pos.x + 0.7f, pos.y, pos.z });
+        Pickup_SpawnWorld(PICKUP_ARMOR, (Vector3){ pos.x - 0.7f, pos.y, pos.z });
+        Pickup_SpawnWorld(PICKUP_AMMO_SMG, (Vector3){ pos.x, pos.y, pos.z + 0.7f });
     }
 }
 
@@ -685,6 +693,7 @@ void Pickup_UpdateAll(float dt)
         float dx = p->pos.x - g_player.pos.x, dz = p->pos.z - g_player.pos.z;
         float r = (p->kind == PICKUP_SIGIL) ? 1.45f : 1.15f;
         if (dx * dx + dz * dz > r * r) continue;
+        if (fabsf(p->pos.y - g_player.pos.y) > 1.6f) continue;   /* different storey / plateau */
         if (!Player_CanPickup(p->kind)) continue;
         if (Player_Pickup(p->kind)) {
             p->active = false;

@@ -40,6 +40,7 @@ static void ShotRender(int frames, const char *shotName)
     if (frames < 2) frames = 2;
     for (int i = 0; i < frames; i++) {
         g_game.time += 1.0f / 60.0f;
+        World_UpdateDoors(1.0f / 60.0f);
         BeginDrawing();
         ClearBackground(BLACK);
         Render_Frame();
@@ -61,6 +62,11 @@ static void ShotPlace(float cx, float cz, float yawDeg, float pitchDeg)
 {
     Player *p = &g_player;
     p->pos = (Vector3){ cx * CELL, 0.0f, cz * CELL };
+    {
+        bool found = false;
+        float gy = World_GroundY(p->pos.x, p->pos.z, 30.0f, &found);
+        if (found) p->pos.y = gy;
+    }
     p->yaw = yawDeg * DEG2RAD;
     p->pitch = pitchDeg * DEG2RAD;
     p->vx = p->vz = 0.0f;
@@ -78,6 +84,7 @@ static void ShotSim(int frames)
     for (int i = 0; i < frames; i++) {
         g_game.time += 1.0f / 60.0f;
         g_game.playTime += 1.0f / 60.0f;
+        World_UpdateDoors(1.0f / 60.0f);
         Enemy_UpdateAll(1.0f / 60.0f);
         FX_Update(1.0f / 60.0f);
     }
@@ -151,9 +158,9 @@ void AutoShot_Run(void)
     ShotSim(6);
     ShotRender(2, "shot_07_chapel.png");
 
-    /* 08 - the stair flight behind the opened gate */
-    World_OpenArea(19, 11);
-    World_OpenArea(20, 11);
+    /* 08 - the real 3D stair flight behind the opened gate */
+    World_OpenDoor(World_FindDoor("gate"));
+    for (int i = 0; i < 150; i++) World_UpdateDoors(1.0f / 60.0f);   /* let the portcullis rise */
     ShotPlace(19.5f, 12.8f, 0.0f, 0.0f);
     g_player.weapon = 0;
     g_player.mag[0] = 8;
@@ -207,13 +214,15 @@ void AutoShot_Run(void)
     g_game.playTime = 12.0f;
     ShotPlace(19.5f, 25.72f, 0.0f, -4.0f);
     Player_ProbeInteraction();
-    TraceLog(LOG_INFO, "INTERACT TEST: prompt=\"%s\" kind=%d cell=(%d,%d)",
-             Player_CurrentInteractPrompt(), g_player.interactKind, g_player.interactCx, g_player.interactCy);
+    TraceLog(LOG_INFO, "INTERACT TEST: prompt=\"%s\" kind=%d door=%s",
+             Player_CurrentInteractPrompt(), g_player.interactKind,
+             g_player.interactDoor >= 0 ? World_DoorId(g_player.interactDoor) : "none");
     ShotRender(3, "shot_14_door_prompt.png");
 
     Player_Interact();
-    bool doorOpened = g_doorOpen[19][24] && g_doorOpen[20][24];
-    bool doorWalkable = !World_CellBlocks(19, 24) && !World_CellBlocks(20, 24);
+    int frontDoor = World_FindDoor("front_door");
+    bool doorOpened = World_DoorIsOpen(frontDoor);
+    bool doorWalkable = !World_DoorIsClosed(frontDoor);
     Vector3 walker = g_player.pos;
     bool movedThrough = World_MoveActor(&walker, 0.0f, -3.0f, PLAYER_RADIUS);
     TraceLog(LOG_INFO, "INTERACT TEST: after E doorOpened=%d walkable=%d movedThrough=%d prompt=\"%s\"",
@@ -223,29 +232,48 @@ void AutoShot_Run(void)
     /* Same probe on the other interactive cells of the keep. */
     ShotPlace(11.72f, 17.5f, 270.0f, 0.0f);      /* hall -> armory (west corridor) */
     Player_ProbeInteraction();
+    int armoryHit = g_player.interactDoor;
     Player_Interact();
-    TraceLog(LOG_INFO, "INTERACT TEST armory door: cell=(%d,%d) opened=%d",
-             g_player.interactCx, g_player.interactCy,
-             (int)(g_doorOpen[10][17] && g_doorOpen[10][18] && !World_CellBlocks(10, 17)));
+    TraceLog(LOG_INFO, "INTERACT TEST armory door: door=%d opened=%d",
+             armoryHit, (int)(World_DoorIsOpen(World_FindDoor("armory_door")) && !World_DoorIsClosed(World_FindDoor("armory_door"))));
 
     ShotPlace(29.28f, 17.5f, 90.0f, 0.0f);       /* hall -> chapel (east corridor) */
     Player_ProbeInteraction();
+    int chapelHit = g_player.interactDoor;
     Player_Interact();
-    TraceLog(LOG_INFO, "INTERACT TEST chapel door: cell=(%d,%d) opened=%d",
-             g_player.interactCx, g_player.interactCy,
-             (int)(g_doorOpen[30][17] && g_doorOpen[30][18] && !World_CellBlocks(30, 17)));
+    TraceLog(LOG_INFO, "INTERACT TEST chapel door: door=%d opened=%d",
+             chapelHit, (int)(World_DoorIsOpen(World_FindDoor("chapel_door")) && !World_DoorIsClosed(World_FindDoor("chapel_door"))));
 
     ShotPlace(19.5f, 12.28f, 0.0f, 0.0f);        /* hall -> sealed gate atop the stairs */
     g_player.sigils = 0;
     Player_ProbeInteraction();
     int lockedKind = g_player.interactKind;
     Player_Interact();
-    bool gateStaysShut = !g_doorOpen[19][11] && World_CellBlocks(19, 11);
+    int gateDoor = World_FindDoor("gate");
+    bool gateStaysShut = World_DoorIsClosed(gateDoor);
     g_player.sigils = 3;
     Player_ProbeInteraction();
     int unlockedKind = g_player.interactKind;
     Player_Interact();
-    bool gateOpened = g_doorOpen[19][11] && g_doorOpen[20][11] && !World_CellBlocks(19, 11);
+    bool gateOpened = World_DoorIsOpen(gateDoor) && !World_DoorIsClosed(gateDoor);
     TraceLog(LOG_INFO, "INTERACT TEST gate: lockedKind=%d staysShut=%d unlockedKind=%d opened=%d",
              lockedKind, (int)gateStaysShut, unlockedKind, (int)gateOpened);
+
+    /* ---- v2 height regression: walk a probe up the real staircase ---- */
+    {
+        Vector3 heightWalker = { 19.5f * CELL, 0.0f, 25.6f };
+        float hallY = World_GroundY(heightWalker.x, heightWalker.z, 20.0f, NULL);
+        heightWalker.y = hallY;
+        for (int i = 0; i < 62; i++) World_MoveActor(&heightWalker, 0.0f, -0.1f, PLAYER_RADIUS);
+        bool onRamp = heightWalker.z < 24.2f && heightWalker.z > 17.6f && heightWalker.y > 1.2f && heightWalker.y < 2.8f;
+        bool plateauFound = false;
+        float plateauY = World_GroundY(19.5f * CELL, 6.4f * CELL, 20.0f, &plateauFound);
+        bool blockedOnRamp = World_BlockedAt3D(heightWalker.x, heightWalker.z, PLAYER_RADIUS, heightWalker.y + 0.36f, heightWalker.y + 1.8f);
+        bool enemyOnPlateau = false;
+        for (int i = 0; i < MAX_ENEMIES; i++) {
+            if (g_enemies[i].active && g_enemies[i].type == ENEMY_INQUISITOR) enemyOnPlateau = fabsf(g_enemies[i].pos.y - 2.8f) < 0.05f;
+        }
+        TraceLog(LOG_INFO, "HEIGHT TEST: hallY=%.2f rampPos=(%.2f,%.2f,%.2f) onRamp=%d rampFree=%d plateauY=%.2f plateauFound=%d bossOnPlateau=%d",
+                 hallY, heightWalker.x, heightWalker.y, heightWalker.z, (int)onRamp, (int)!blockedOnRamp, plateauY, (int)plateauFound, (int)enemyOnPlateau);
+    }
 }

@@ -1,0 +1,4284 @@
+{
+ "format": "obsidian-keep-level",
+ "version": 2,
+ "name": "黑曜堡",
+ "comment": " metres, +X east, +Y up, +Z south. Brushes are the source of truth; walls/floors/ceilings are solid boxes. Stairs are parametric (ramp collision + stepped render).",
+ "cell": 2.2,
+ "grid": [
+  40,
+  36
+ ],
+ "spawn": {
+  "pos": [
+   42.9,
+   0.0,
+   70.84
+  ],
+  "yawDeg": 0.0
+ },
+ "atmosphere": {
+  "ambientSky": [
+   0.13,
+   0.15,
+   0.225
+  ],
+  "ambientGround": [
+   0.065,
+   0.055,
+   0.075
+  ],
+  "fogColor": [
+   0.034,
+   0.041,
+   0.082
+  ],
+  "fogStart": 10.0,
+  "fogEnd": 58.0,
+  "fogDensity": 0.86,
+  "exposure": 2.3
+ },
+ "materials": {
+  "floor_cobble": {
+   "texture": "floor_cobble",
+   "uvMeters": 2.2,
+   "roughness": 0.86,
+   "metalness": 0.0,
+   "normalStrength": 0.8,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "floor_flag": {
+   "texture": "floor_flag",
+   "uvMeters": 2.4,
+   "roughness": 0.8,
+   "metalness": 0.0,
+   "normalStrength": 0.75,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "floor_wood": {
+   "texture": "floor_wood",
+   "uvMeters": 2.2,
+   "roughness": 0.7,
+   "metalness": 0.0,
+   "normalStrength": 0.65,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "floor_wood_dark": {
+   "texture": "floor_wood_dark",
+   "uvMeters": 2.0,
+   "roughness": 0.7,
+   "metalness": 0.0,
+   "normalStrength": 0.65,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "floor_tile": {
+   "texture": "floor_tile",
+   "uvMeters": 2.2,
+   "roughness": 0.64,
+   "metalness": 0.0,
+   "normalStrength": 0.65,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "floor_crypt": {
+   "texture": "floor_crypt",
+   "uvMeters": 2.4,
+   "roughness": 0.8,
+   "metalness": 0.0,
+   "normalStrength": 0.75,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "floor_carpet": {
+   "texture": "floor_carpet",
+   "uvMeters": 1.8,
+   "roughness": 0.96,
+   "metalness": 0.0,
+   "normalStrength": 0.22,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "floor_step": {
+   "texture": "floor_step",
+   "uvMeters": 2.0,
+   "roughness": 0.78,
+   "metalness": 0.0,
+   "normalStrength": 0.8,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "ceil_stone": {
+   "texture": "ceil_stone",
+   "uvMeters": 2.6,
+   "roughness": 0.92,
+   "metalness": 0.0,
+   "normalStrength": 0.55,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "ceil_wood": {
+   "texture": "ceil_wood",
+   "uvMeters": 2.4,
+   "roughness": 0.82,
+   "metalness": 0.0,
+   "normalStrength": 0.5,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "wall_stone": {
+   "texture": "wall_stone",
+   "uvMeters": 2.2,
+   "roughness": 0.86,
+   "metalness": 0.0,
+   "normalStrength": 0.85,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "wall_stone_rough": {
+   "texture": "wall_stone_rough",
+   "uvMeters": 2.5,
+   "roughness": 0.9,
+   "metalness": 0.0,
+   "normalStrength": 0.9,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "wall_brick": {
+   "texture": "wall_brick",
+   "uvMeters": 2.2,
+   "roughness": 0.84,
+   "metalness": 0.0,
+   "normalStrength": 0.8,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "wall_dark": {
+   "texture": "wall_dark",
+   "uvMeters": 2.2,
+   "roughness": 0.8,
+   "metalness": 0.0,
+   "normalStrength": 0.75,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "wall_cursed": {
+   "texture": "wall_cursed",
+   "uvMeters": 2.2,
+   "roughness": 0.76,
+   "metalness": 0.0,
+   "normalStrength": 0.85,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "wall_secret": {
+   "texture": "wall_secret",
+   "uvMeters": 2.2,
+   "roughness": 0.84,
+   "metalness": 0.0,
+   "normalStrength": 0.8,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "wall_window": {
+   "texture": "wall_window",
+   "uvMeters": 1.0,
+   "roughness": 0.32,
+   "metalness": 0.0,
+   "normalStrength": 0.0,
+   "emissive": 1.15,
+   "tint": [
+    0.55,
+    0.67,
+    1.0
+   ],
+   "uvFit": true
+  },
+  "door_wood": {
+   "texture": "door_wood",
+   "uvMeters": 1.0,
+   "roughness": 0.62,
+   "metalness": 0.0,
+   "normalStrength": 0.75,
+   "emissive": 0.0,
+   "tint": [
+    0.9,
+    0.86,
+    0.8
+   ],
+   "uvFit": true
+  },
+  "door_gate": {
+   "texture": "door_gate",
+   "uvMeters": 1.0,
+   "roughness": 0.52,
+   "metalness": 0.25,
+   "normalStrength": 0.8,
+   "emissive": 0.0,
+   "tint": [
+    0.86,
+    0.86,
+    0.92
+   ],
+   "uvFit": true
+  },
+  "crate": {
+   "texture": "crate",
+   "uvMeters": 1.05,
+   "roughness": 0.78,
+   "metalness": 0.0,
+   "normalStrength": 0.7,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "barrel": {
+   "texture": "barrel",
+   "uvMeters": 1.0,
+   "roughness": 0.46,
+   "metalness": 0.38,
+   "normalStrength": 0.45,
+   "emissive": 0.0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "beam_wood": {
+   "texture": "floor_wood_dark",
+   "uvMeters": 1.5,
+   "roughness": 0.8,
+   "metalness": 0.0,
+   "normalStrength": 0.6,
+   "emissive": 0.0,
+   "tint": [
+    0.46,
+    0.36,
+    0.28
+   ]
+  }
+ },
+ "brushes": [
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    39.6,
+    -0.35,
+    33.0
+   ],
+   "max": [
+    48.4,
+    0.0,
+    46.2
+   ],
+   "material": "floor_carpet",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    37.4,
+    -0.35,
+    35.2
+   ],
+   "max": [
+    39.6,
+    0.0,
+    44.0
+   ],
+   "material": "floor_carpet",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    48.4,
+    -0.35,
+    35.2
+   ],
+   "max": [
+    50.6,
+    0.0,
+    44.0
+   ],
+   "material": "floor_carpet",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    35.2,
+    -0.35,
+    26.4
+   ],
+   "max": [
+    52.8,
+    0.0,
+    33.0
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    33.0,
+    -0.35,
+    28.6
+   ],
+   "max": [
+    35.2,
+    0.0,
+    50.6
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    52.8,
+    -0.35,
+    28.6
+   ],
+   "max": [
+    55.0,
+    0.0,
+    50.6
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    30.8,
+    -0.35,
+    30.8
+   ],
+   "max": [
+    33.0,
+    0.0,
+    48.4
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    55.0,
+    -0.35,
+    30.8
+   ],
+   "max": [
+    57.2,
+    0.0,
+    48.4
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    35.2,
+    -0.35,
+    33.0
+   ],
+   "max": [
+    39.6,
+    0.0,
+    35.2
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    48.4,
+    -0.35,
+    33.0
+   ],
+   "max": [
+    52.8,
+    0.0,
+    35.2
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    35.2,
+    -0.35,
+    35.2
+   ],
+   "max": [
+    37.4,
+    0.0,
+    52.8
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    50.6,
+    -0.35,
+    35.2
+   ],
+   "max": [
+    52.8,
+    0.0,
+    52.8
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    24.2,
+    -0.35,
+    37.4
+   ],
+   "max": [
+    30.8,
+    0.0,
+    41.8
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    57.2,
+    -0.35,
+    37.4
+   ],
+   "max": [
+    66.0,
+    0.0,
+    41.8
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    37.4,
+    -0.35,
+    44.0
+   ],
+   "max": [
+    39.6,
+    0.0,
+    52.8
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    48.4,
+    -0.35,
+    44.0
+   ],
+   "max": [
+    50.6,
+    0.0,
+    52.8
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    39.6,
+    -0.35,
+    46.2
+   ],
+   "max": [
+    48.4,
+    0.0,
+    52.8
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    41.8,
+    -0.35,
+    55.0
+   ],
+   "max": [
+    46.2,
+    0.0,
+    63.8
+   ],
+   "material": "floor_flag",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    68.2,
+    -0.35,
+    28.6
+   ],
+   "max": [
+    83.6,
+    0.0,
+    52.8
+   ],
+   "material": "floor_tile",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    6.6,
+    -0.35,
+    30.8
+   ],
+   "max": [
+    22.0,
+    0.0,
+    50.6
+   ],
+   "material": "floor_wood",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    35.2,
+    -0.35,
+    63.8
+   ],
+   "max": [
+    52.8,
+    0.0,
+    74.8
+   ],
+   "material": "floor_wood",
+   "group": "floors",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    41.8,
+    4.0,
+    55.0
+   ],
+   "max": [
+    46.2,
+    4.35,
+    63.8
+   ],
+   "material": "ceil_stone",
+   "group": "ceilings_4m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    6.6,
+    4.6,
+    30.8
+   ],
+   "max": [
+    22.0,
+    4.95,
+    50.6
+   ],
+   "material": "ceil_wood",
+   "group": "ceilings_4.6m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    35.2,
+    4.6,
+    63.8
+   ],
+   "max": [
+    52.8,
+    4.95,
+    74.8
+   ],
+   "material": "ceil_wood",
+   "group": "ceilings_4.6m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    68.2,
+    6.2,
+    28.6
+   ],
+   "max": [
+    83.6,
+    6.55,
+    52.8
+   ],
+   "material": "ceil_stone",
+   "group": "ceilings_6.2m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    35.2,
+    7.4,
+    26.4
+   ],
+   "max": [
+    52.8,
+    7.75,
+    52.8
+   ],
+   "material": "ceil_stone",
+   "group": "ceilings_7.4m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    33.0,
+    7.4,
+    28.6
+   ],
+   "max": [
+    35.2,
+    7.75,
+    50.6
+   ],
+   "material": "ceil_stone",
+   "group": "ceilings_7.4m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    52.8,
+    7.4,
+    28.6
+   ],
+   "max": [
+    55.0,
+    7.75,
+    50.6
+   ],
+   "material": "ceil_stone",
+   "group": "ceilings_7.4m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    30.8,
+    7.4,
+    30.8
+   ],
+   "max": [
+    33.0,
+    7.75,
+    48.4
+   ],
+   "material": "ceil_stone",
+   "group": "ceilings_7.4m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    55.0,
+    7.4,
+    30.8
+   ],
+   "max": [
+    57.2,
+    7.75,
+    48.4
+   ],
+   "material": "ceil_stone",
+   "group": "ceilings_7.4m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    24.2,
+    7.4,
+    37.4
+   ],
+   "max": [
+    30.8,
+    7.75,
+    41.8
+   ],
+   "material": "ceil_stone",
+   "group": "ceilings_7.4m",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    57.2,
+    7.4,
+    37.4
+   ],
+   "max": [
+    66.0,
+    7.75,
+    41.8
+   ],
+   "material": "ceil_stone",
+   "group": "ceilings_7.4m",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    33.0,
+    0.0,
+    2.2
+   ],
+   "max": [
+    55.0,
+    2.8,
+    17.6
+   ],
+   "material": "floor_crypt",
+   "group": "shrine_plateau",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    33.0,
+    9.2,
+    2.2
+   ],
+   "max": [
+    55.0,
+    9.55,
+    17.6
+   ],
+   "material": "ceil_stone",
+   "group": "shrine_ceiling",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "stairs",
+   "min": [
+    41.8,
+    0.0,
+    17.6
+   ],
+   "max": [
+    46.2,
+    2.8,
+    24.2
+   ],
+   "material": "floor_step",
+   "steps": 12,
+   "highSide": "north",
+   "group": "shrine_stairs",
+   "collide": true
+  },
+  {
+   "role": "ceiling",
+   "type": "box",
+   "min": [
+    41.8,
+    9.2,
+    17.6
+   ],
+   "max": [
+    46.2,
+    9.55,
+    26.4
+   ],
+   "material": "ceil_stone",
+   "group": "stair_shaft_ceiling",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    4.4,
+    0.0,
+    28.6
+   ],
+   "max": [
+    24.2,
+    9.8,
+    30.8
+   ],
+   "material": "wall_brick",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    4.4,
+    0.0,
+    30.8
+   ],
+   "max": [
+    6.6,
+    9.8,
+    52.8
+   ],
+   "material": "wall_brick",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    22.0,
+    0.0,
+    30.8
+   ],
+   "max": [
+    24.2,
+    9.8,
+    37.4
+   ],
+   "material": "wall_brick",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    24.2,
+    0.0,
+    35.2
+   ],
+   "max": [
+    28.6,
+    9.8,
+    37.4
+   ],
+   "material": "wall_brick",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    22.0,
+    0.0,
+    41.8
+   ],
+   "max": [
+    28.6,
+    9.8,
+    44.0
+   ],
+   "material": "wall_brick",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    22.0,
+    0.0,
+    44.0
+   ],
+   "max": [
+    24.2,
+    9.8,
+    52.8
+   ],
+   "material": "wall_brick",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    6.6,
+    0.0,
+    50.6
+   ],
+   "max": [
+    22.0,
+    9.8,
+    52.8
+   ],
+   "material": "wall_brick",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    30.8,
+    0.0,
+    0.0
+   ],
+   "max": [
+    57.2,
+    9.8,
+    2.2
+   ],
+   "material": "wall_cursed",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    30.8,
+    0.0,
+    2.2
+   ],
+   "max": [
+    33.0,
+    9.8,
+    19.8
+   ],
+   "material": "wall_cursed",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    55.0,
+    0.0,
+    2.2
+   ],
+   "max": [
+    57.2,
+    9.8,
+    19.8
+   ],
+   "material": "wall_cursed",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    33.0,
+    0.0,
+    17.6
+   ],
+   "max": [
+    39.6,
+    9.8,
+    19.8
+   ],
+   "material": "wall_cursed",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    48.4,
+    0.0,
+    17.6
+   ],
+   "max": [
+    55.0,
+    9.8,
+    19.8
+   ],
+   "material": "wall_cursed",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    39.6,
+    0.0,
+    17.6
+   ],
+   "max": [
+    41.8,
+    9.8,
+    26.4
+   ],
+   "material": "wall_dark",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    46.2,
+    0.0,
+    17.6
+   ],
+   "max": [
+    48.4,
+    9.8,
+    26.4
+   ],
+   "material": "wall_dark",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "max": [
+    30.8,
+    9.8,
+    28.6
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    57.2,
+    0.0,
+    0.0
+   ],
+   "max": [
+    88.0,
+    9.8,
+    26.4
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    30.8,
+    0.0,
+    19.8
+   ],
+   "max": [
+    39.6,
+    9.8,
+    26.4
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    48.4,
+    0.0,
+    19.8
+   ],
+   "max": [
+    57.2,
+    9.8,
+    26.4
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    30.8,
+    0.0,
+    26.4
+   ],
+   "max": [
+    35.2,
+    9.8,
+    28.6
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    52.8,
+    0.0,
+    26.4
+   ],
+   "max": [
+    66.0,
+    9.8,
+    28.6
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    85.8,
+    0.0,
+    26.4
+   ],
+   "max": [
+    88.0,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    0.0,
+    0.0,
+    28.6
+   ],
+   "max": [
+    4.4,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    24.2,
+    0.0,
+    28.6
+   ],
+   "max": [
+    33.0,
+    9.8,
+    30.8
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    55.0,
+    0.0,
+    28.6
+   ],
+   "max": [
+    66.0,
+    9.8,
+    30.8
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    24.2,
+    0.0,
+    30.8
+   ],
+   "max": [
+    30.8,
+    9.8,
+    35.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    57.2,
+    0.0,
+    30.8
+   ],
+   "max": [
+    66.0,
+    9.8,
+    37.4
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    28.6,
+    0.0,
+    35.2
+   ],
+   "max": [
+    30.8,
+    9.8,
+    37.4
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    28.6,
+    0.0,
+    41.8
+   ],
+   "max": [
+    30.8,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    57.2,
+    0.0,
+    41.8
+   ],
+   "max": [
+    66.0,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    24.2,
+    0.0,
+    44.0
+   ],
+   "max": [
+    28.6,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    30.8,
+    0.0,
+    48.4
+   ],
+   "max": [
+    33.0,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    55.0,
+    0.0,
+    48.4
+   ],
+   "max": [
+    57.2,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    33.0,
+    0.0,
+    50.6
+   ],
+   "max": [
+    35.2,
+    9.8,
+    61.6
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    52.8,
+    0.0,
+    50.6
+   ],
+   "max": [
+    55.0,
+    9.8,
+    61.6
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    4.4,
+    0.0,
+    52.8
+   ],
+   "max": [
+    24.2,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    35.2,
+    0.0,
+    52.8
+   ],
+   "max": [
+    41.8,
+    9.8,
+    61.6
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    46.2,
+    0.0,
+    52.8
+   ],
+   "max": [
+    52.8,
+    9.8,
+    61.6
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    66.0,
+    0.0,
+    55.0
+   ],
+   "max": [
+    85.8,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    39.6,
+    0.0,
+    61.6
+   ],
+   "max": [
+    41.8,
+    9.8,
+    63.8
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    46.2,
+    0.0,
+    61.6
+   ],
+   "max": [
+    48.4,
+    9.8,
+    63.8
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    33.0,
+    0.0,
+    77.0
+   ],
+   "max": [
+    55.0,
+    9.8,
+    79.2
+   ],
+   "material": "wall_stone",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    66.0,
+    0.0,
+    26.4
+   ],
+   "max": [
+    72.6,
+    9.8,
+    28.6
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    74.8,
+    0.0,
+    26.4
+   ],
+   "max": [
+    77.0,
+    9.8,
+    28.6
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    79.2,
+    0.0,
+    26.4
+   ],
+   "max": [
+    85.8,
+    9.8,
+    28.6
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    66.0,
+    0.0,
+    28.6
+   ],
+   "max": [
+    68.2,
+    9.8,
+    37.4
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    83.6,
+    0.0,
+    28.6
+   ],
+   "max": [
+    85.8,
+    9.8,
+    55.0
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    66.0,
+    0.0,
+    41.8
+   ],
+   "max": [
+    68.2,
+    9.8,
+    55.0
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    68.2,
+    0.0,
+    52.8
+   ],
+   "max": [
+    83.6,
+    9.8,
+    55.0
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    33.0,
+    0.0,
+    61.6
+   ],
+   "max": [
+    39.6,
+    9.8,
+    63.8
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    48.4,
+    0.0,
+    61.6
+   ],
+   "max": [
+    55.0,
+    9.8,
+    63.8
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    33.0,
+    0.0,
+    63.8
+   ],
+   "max": [
+    35.2,
+    9.8,
+    77.0
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    52.8,
+    0.0,
+    63.8
+   ],
+   "max": [
+    55.0,
+    9.8,
+    77.0
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    35.2,
+    0.0,
+    74.8
+   ],
+   "max": [
+    52.8,
+    9.8,
+    77.0
+   ],
+   "material": "wall_stone_rough",
+   "group": "walls",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    72.6,
+    0.0,
+    26.4
+   ],
+   "max": [
+    74.8,
+    6.2,
+    28.6
+   ],
+   "material": "wall_window",
+   "group": "chapel_windows",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    77.0,
+    0.0,
+    26.4
+   ],
+   "max": [
+    79.2,
+    6.2,
+    28.6
+   ],
+   "material": "wall_window",
+   "group": "chapel_windows",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    41.8,
+    4.2,
+    52.8
+   ],
+   "max": [
+    46.2,
+    9.8,
+    55.0
+   ],
+   "material": "wall_stone",
+   "group": "lintel_front_door",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    22.0,
+    4.2,
+    37.4
+   ],
+   "max": [
+    24.2,
+    9.8,
+    41.8
+   ],
+   "material": "wall_brick",
+   "group": "lintel_armory_door",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    66.0,
+    4.2,
+    37.4
+   ],
+   "max": [
+    68.2,
+    9.8,
+    41.8
+   ],
+   "material": "wall_stone_rough",
+   "group": "lintel_chapel_door",
+   "collide": true
+  },
+  {
+   "role": "solid",
+   "type": "box",
+   "min": [
+    41.8,
+    4.4,
+    24.2
+   ],
+   "max": [
+    46.2,
+    9.8,
+    26.4
+   ],
+   "material": "wall_dark",
+   "group": "lintel_gate",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    41.8,
+    -0.35,
+    52.8
+   ],
+   "max": [
+    46.2,
+    0.0,
+    55.0
+   ],
+   "material": "floor_flag",
+   "group": "threshold_front",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    22.0,
+    -0.35,
+    37.4
+   ],
+   "max": [
+    24.2,
+    0.0,
+    41.8
+   ],
+   "material": "floor_flag",
+   "group": "threshold_armory",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    66.0,
+    -0.35,
+    37.4
+   ],
+   "max": [
+    68.2,
+    0.0,
+    41.8
+   ],
+   "material": "floor_flag",
+   "group": "threshold_chapel",
+   "collide": true
+  },
+  {
+   "role": "floor",
+   "type": "box",
+   "min": [
+    41.8,
+    -0.35,
+    24.2
+   ],
+   "max": [
+    46.2,
+    0.0,
+    26.4
+   ],
+   "material": "floor_flag",
+   "group": "threshold_gate",
+   "collide": true
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    28.6,
+    6.95,
+    30.58
+   ],
+   "max": [
+    59.4,
+    7.4,
+    31.02
+   ],
+   "material": "beam_wood",
+   "group": "hall_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    28.6,
+    6.95,
+    34.98
+   ],
+   "max": [
+    59.4,
+    7.4,
+    35.42
+   ],
+   "material": "beam_wood",
+   "group": "hall_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    28.6,
+    6.95,
+    39.38
+   ],
+   "max": [
+    59.4,
+    7.4,
+    39.82
+   ],
+   "material": "beam_wood",
+   "group": "hall_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    28.6,
+    6.95,
+    43.78
+   ],
+   "max": [
+    59.4,
+    7.4,
+    44.22
+   ],
+   "material": "beam_wood",
+   "group": "hall_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    28.6,
+    6.95,
+    48.18
+   ],
+   "max": [
+    59.4,
+    7.4,
+    48.62
+   ],
+   "material": "beam_wood",
+   "group": "hall_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    35.0,
+    6.6,
+    26.4
+   ],
+   "max": [
+    35.4,
+    6.96,
+    52.8
+   ],
+   "material": "beam_wood",
+   "group": "hall_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    52.6,
+    6.6,
+    26.4
+   ],
+   "max": [
+    53.0,
+    6.96,
+    52.8
+   ],
+   "material": "beam_wood",
+   "group": "hall_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    68.2,
+    5.76,
+    32.82
+   ],
+   "max": [
+    83.6,
+    6.2,
+    33.18
+   ],
+   "material": "beam_wood",
+   "group": "chapel_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    68.2,
+    5.76,
+    38.82
+   ],
+   "max": [
+    83.6,
+    6.2,
+    39.18
+   ],
+   "material": "beam_wood",
+   "group": "chapel_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    68.2,
+    5.76,
+    44.82
+   ],
+   "max": [
+    83.6,
+    6.2,
+    45.18
+   ],
+   "material": "beam_wood",
+   "group": "chapel_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    68.2,
+    5.76,
+    50.82
+   ],
+   "max": [
+    83.6,
+    6.2,
+    51.18
+   ],
+   "material": "beam_wood",
+   "group": "chapel_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    6.6,
+    4.2,
+    32.84
+   ],
+   "max": [
+    22.0,
+    4.6,
+    33.16
+   ],
+   "material": "beam_wood",
+   "group": "armory_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    6.6,
+    4.2,
+    37.24
+   ],
+   "max": [
+    22.0,
+    4.6,
+    37.56
+   ],
+   "material": "beam_wood",
+   "group": "armory_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    6.6,
+    4.2,
+    41.64
+   ],
+   "max": [
+    22.0,
+    4.6,
+    41.96
+   ],
+   "material": "beam_wood",
+   "group": "armory_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    6.6,
+    4.2,
+    46.04
+   ],
+   "max": [
+    22.0,
+    4.6,
+    46.36
+   ],
+   "material": "beam_wood",
+   "group": "armory_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    35.2,
+    4.2,
+    65.04
+   ],
+   "max": [
+    52.8,
+    4.6,
+    65.36
+   ],
+   "material": "beam_wood",
+   "group": "antechamber_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    35.2,
+    4.2,
+    69.44
+   ],
+   "max": [
+    52.8,
+    4.6,
+    69.76
+   ],
+   "material": "beam_wood",
+   "group": "antechamber_beams",
+   "collide": false
+  },
+  {
+   "role": "trim",
+   "type": "box",
+   "min": [
+    35.2,
+    4.2,
+    73.84
+   ],
+   "max": [
+    52.8,
+    4.6,
+    74.16
+   ],
+   "material": "beam_wood",
+   "group": "antechamber_beams",
+   "collide": false
+  }
+ ],
+ "doors": [
+  {
+   "id": "front_door",
+   "label": "前庭木门",
+   "kind": "wood",
+   "min": [
+    41.8,
+    0.0,
+    55.0
+   ],
+   "max": [
+    46.2,
+    4.2,
+    55.26
+   ],
+   "material": "door_wood",
+   "swing": 1.0
+  },
+  {
+   "id": "armory_door",
+   "label": "军械库木门",
+   "kind": "wood",
+   "min": [
+    24.2,
+    0.0,
+    37.4
+   ],
+   "max": [
+    24.46,
+    4.2,
+    41.8
+   ],
+   "material": "door_wood",
+   "swing": 1.0
+  },
+  {
+   "id": "chapel_door",
+   "label": "礼拜堂木门",
+   "kind": "wood",
+   "min": [
+    65.74,
+    0.0,
+    37.4
+   ],
+   "max": [
+    66.0,
+    4.2,
+    41.8
+   ],
+   "material": "door_wood",
+   "swing": -1.0
+  },
+  {
+   "id": "gate",
+   "label": "圣所铁闸",
+   "kind": "gate",
+   "min": [
+    41.8,
+    0.0,
+    26.4
+   ],
+   "max": [
+    46.2,
+    4.4,
+    26.68
+   ],
+   "material": "door_gate",
+   "rise": 4.0
+  }
+ ],
+ "lights": [
+  {
+   "style": "sconce",
+   "pos": [
+    38.5,
+    1.95,
+    63.954
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 8.2,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    49.5,
+    1.95,
+    63.954
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 8.2,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    35.354,
+    1.95,
+    69.3
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 8.0,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    52.646,
+    1.95,
+    69.3
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 8.0,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    41.954,
+    1.92,
+    58.3
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 7.2,
+   "intensity": 0.92,
+   "scale": 0.92,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    46.046,
+    1.92,
+    60.5
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 7.2,
+   "intensity": 0.92,
+   "scale": 0.92,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    36.3,
+    1.98,
+    26.554
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.2,
+   "intensity": 1.08,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    51.7,
+    1.98,
+    26.554
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.2,
+   "intensity": 1.08,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    30.954,
+    1.95,
+    34.1
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.6,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    30.954,
+    1.95,
+    45.1
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.6,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    57.046,
+    1.95,
+    34.1
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.6,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    57.046,
+    1.95,
+    45.1
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.6,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    38.5,
+    1.95,
+    52.646
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.6,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    49.5,
+    1.95,
+    52.646
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.6,
+   "intensity": 1.05,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    25.3,
+    1.92,
+    41.646
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 6.8,
+   "intensity": 0.9,
+   "scale": 0.9,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    27.5,
+    1.92,
+    37.554
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 6.8,
+   "intensity": 0.9,
+   "scale": 0.9,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    58.3,
+    1.92,
+    37.554
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 6.8,
+   "intensity": 0.9,
+   "scale": 0.9,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    60.5,
+    1.92,
+    41.646
+   ],
+   "color": [
+    1.0,
+    0.7137,
+    0.4784
+   ],
+   "radius": 6.8,
+   "intensity": 0.9,
+   "scale": 0.9,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    6.754,
+    1.95,
+    36.3
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.4,
+   "intensity": 1.22,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    6.754,
+    1.95,
+    45.1
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.4,
+   "intensity": 1.22,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    14.3,
+    1.95,
+    30.954
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.4,
+   "intensity": 1.22,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    16.5,
+    1.95,
+    50.446
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.4,
+   "intensity": 1.22,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    21.846,
+    1.95,
+    34.1
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.2,
+   "intensity": 1.22,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    21.846,
+    1.95,
+    47.3
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.2,
+   "intensity": 1.22,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    75.9,
+    2.05,
+    28.754
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.0,
+   "intensity": 1.0,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    68.354,
+    2.0,
+    42.9
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.0,
+   "intensity": 1.0,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    68.354,
+    2.0,
+    49.5
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.0,
+   "intensity": 1.0,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    83.446,
+    2.0,
+    34.1
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.0,
+   "intensity": 1.0,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    83.446,
+    2.0,
+    42.9
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.0,
+   "intensity": 1.0,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    75.9,
+    2.0,
+    52.646
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.0,
+   "intensity": 1.0,
+   "scale": 1.0,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    41.954,
+    4.253,
+    18.7
+   ],
+   "color": [
+    1.0,
+    0.5569,
+    0.4078
+   ],
+   "radius": 7.2,
+   "intensity": 1.0,
+   "scale": 0.95,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    41.954,
+    2.387,
+    23.1
+   ],
+   "color": [
+    1.0,
+    0.5569,
+    0.4078
+   ],
+   "radius": 7.2,
+   "intensity": 1.0,
+   "scale": 0.95,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    46.046,
+    3.32,
+    20.9
+   ],
+   "color": [
+    1.0,
+    0.5569,
+    0.4078
+   ],
+   "radius": 7.2,
+   "intensity": 1.0,
+   "scale": 0.95,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    33.154,
+    4.75,
+    7.7
+   ],
+   "color": [
+    1.0,
+    0.5569,
+    0.4078
+   ],
+   "radius": 7.4,
+   "intensity": 1.0,
+   "scale": 0.95,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    54.846,
+    4.75,
+    7.7
+   ],
+   "color": [
+    1.0,
+    0.5569,
+    0.4078
+   ],
+   "radius": 7.4,
+   "intensity": 1.0,
+   "scale": 0.95,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    38.5,
+    4.75,
+    17.446
+   ],
+   "color": [
+    1.0,
+    0.5569,
+    0.4078
+   ],
+   "radius": 7.4,
+   "intensity": 1.0,
+   "scale": 0.95,
+   "flicker": 0.14
+  },
+  {
+   "style": "sconce",
+   "pos": [
+    49.5,
+    4.75,
+    17.446
+   ],
+   "color": [
+    1.0,
+    0.5569,
+    0.4078
+   ],
+   "radius": 7.4,
+   "intensity": 1.0,
+   "scale": 0.95,
+   "flicker": 0.14
+  },
+  {
+   "style": "brazier",
+   "pos": [
+    36.3,
+    0.05,
+    31.9
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.8,
+   "intensity": 1.18,
+   "scale": 1.12,
+   "flicker": 0.18
+  },
+  {
+   "style": "brazier",
+   "pos": [
+    51.7,
+    0.05,
+    31.9
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.8,
+   "intensity": 1.18,
+   "scale": 1.12,
+   "flicker": 0.18
+  },
+  {
+   "style": "brazier",
+   "pos": [
+    36.3,
+    0.05,
+    47.3
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.8,
+   "intensity": 1.18,
+   "scale": 1.12,
+   "flicker": 0.18
+  },
+  {
+   "style": "brazier",
+   "pos": [
+    51.7,
+    0.05,
+    47.3
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 9.8,
+   "intensity": 1.18,
+   "scale": 1.12,
+   "flicker": 0.18
+  },
+  {
+   "style": "brazier",
+   "pos": [
+    69.3,
+    0.05,
+    31.9
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.8,
+   "intensity": 1.15,
+   "scale": 1.1,
+   "flicker": 0.18
+  },
+  {
+   "style": "brazier",
+   "pos": [
+    82.5,
+    0.05,
+    31.9
+   ],
+   "color": [
+    1.0,
+    0.7294,
+    0.5098
+   ],
+   "radius": 8.8,
+   "intensity": 1.15,
+   "scale": 1.1,
+   "flicker": 0.18
+  },
+  {
+   "style": "brazier",
+   "pos": [
+    38.5,
+    2.85,
+    5.5
+   ],
+   "color": [
+    1.0,
+    0.5569,
+    0.4078
+   ],
+   "radius": 9.8,
+   "intensity": 1.45,
+   "scale": 1.08,
+   "flicker": 0.18
+  },
+  {
+   "style": "brazier",
+   "pos": [
+    49.5,
+    2.85,
+    5.5
+   ],
+   "color": [
+    1.0,
+    0.5569,
+    0.4078
+   ],
+   "radius": 9.8,
+   "intensity": 1.45,
+   "scale": 1.08,
+   "flicker": 0.18
+  },
+  {
+   "style": "fill",
+   "pos": [
+    73.7,
+    2.7,
+    29.26
+   ],
+   "color": [
+    0.5176,
+    0.6353,
+    1.0
+   ],
+   "radius": 7.6,
+   "intensity": 0.52,
+   "flicker": 0.0
+  },
+  {
+   "style": "fill",
+   "pos": [
+    78.1,
+    2.7,
+    29.26
+   ],
+   "color": [
+    0.5176,
+    0.6353,
+    1.0
+   ],
+   "radius": 7.6,
+   "intensity": 0.52,
+   "flicker": 0.0
+  },
+  {
+   "style": "fill",
+   "pos": [
+    44.0,
+    4.7,
+    3.74
+   ],
+   "color": [
+    0.5176,
+    0.6471,
+    1.0
+   ],
+   "radius": 9.6,
+   "intensity": 1.35,
+   "flicker": 0.0
+  }
+ ],
+ "props": [
+  {
+   "kind": "block",
+   "pos": [
+    36.3,
+    0.0,
+    31.9
+   ],
+   "size": [
+    0.941,
+    1.075,
+    0.941
+   ],
+   "material": "floor_step",
+   "solid": false,
+   "round": true,
+   "tint": [
+    0.698,
+    0.6745,
+    0.6588
+   ],
+   "group": "brazier_base"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    51.7,
+    0.0,
+    31.9
+   ],
+   "size": [
+    0.941,
+    1.075,
+    0.941
+   ],
+   "material": "floor_step",
+   "solid": false,
+   "round": true,
+   "tint": [
+    0.698,
+    0.6745,
+    0.6588
+   ],
+   "group": "brazier_base"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    36.3,
+    0.0,
+    47.3
+   ],
+   "size": [
+    0.941,
+    1.075,
+    0.941
+   ],
+   "material": "floor_step",
+   "solid": false,
+   "round": true,
+   "tint": [
+    0.698,
+    0.6745,
+    0.6588
+   ],
+   "group": "brazier_base"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    51.7,
+    0.0,
+    47.3
+   ],
+   "size": [
+    0.941,
+    1.075,
+    0.941
+   ],
+   "material": "floor_step",
+   "solid": false,
+   "round": true,
+   "tint": [
+    0.698,
+    0.6745,
+    0.6588
+   ],
+   "group": "brazier_base"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    69.3,
+    0.0,
+    31.9
+   ],
+   "size": [
+    0.924,
+    1.056,
+    0.924
+   ],
+   "material": "floor_step",
+   "solid": false,
+   "round": true,
+   "tint": [
+    0.698,
+    0.6745,
+    0.6588
+   ],
+   "group": "brazier_base"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    82.5,
+    0.0,
+    31.9
+   ],
+   "size": [
+    0.924,
+    1.056,
+    0.924
+   ],
+   "material": "floor_step",
+   "solid": false,
+   "round": true,
+   "tint": [
+    0.698,
+    0.6745,
+    0.6588
+   ],
+   "group": "brazier_base"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    38.5,
+    2.8,
+    5.5
+   ],
+   "size": [
+    0.907,
+    1.037,
+    0.907
+   ],
+   "material": "floor_step",
+   "solid": false,
+   "round": true,
+   "tint": [
+    0.698,
+    0.6745,
+    0.6588
+   ],
+   "group": "brazier_base"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    49.5,
+    2.8,
+    5.5
+   ],
+   "size": [
+    0.907,
+    1.037,
+    0.907
+   ],
+   "material": "floor_step",
+   "solid": false,
+   "round": true,
+   "tint": [
+    0.698,
+    0.6745,
+    0.6588
+   ],
+   "group": "brazier_base"
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    36.3,
+    0.0,
+    71.5
+   ],
+   "size": [
+    1.05,
+    1.05,
+    1.05
+   ]
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    36.3,
+    1.05,
+    71.5
+   ],
+   "size": [
+    0.88,
+    0.88,
+    0.88
+   ]
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    51.7,
+    0.0,
+    71.5
+   ],
+   "size": [
+    1.05,
+    1.05,
+    1.05
+   ]
+  },
+  {
+   "kind": "barrel",
+   "pos": [
+    51.7,
+    0.0,
+    64.9
+   ],
+   "size": [
+    0.72,
+    0.95,
+    0.72
+   ]
+  },
+  {
+   "kind": "block",
+   "pos": [
+    38.5,
+    0.0,
+    34.1
+   ],
+   "size": [
+    0.95,
+    6.95,
+    0.95
+   ],
+   "material": "wall_dark",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.8078,
+    0.7843,
+    0.7608
+   ],
+   "group": "pillar"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    49.5,
+    0.0,
+    34.1
+   ],
+   "size": [
+    0.95,
+    6.95,
+    0.95
+   ],
+   "material": "wall_dark",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.8078,
+    0.7843,
+    0.7608
+   ],
+   "group": "pillar"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    38.5,
+    0.0,
+    45.1
+   ],
+   "size": [
+    0.95,
+    6.95,
+    0.95
+   ],
+   "material": "wall_dark",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.8078,
+    0.7843,
+    0.7608
+   ],
+   "group": "pillar"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    49.5,
+    0.0,
+    45.1
+   ],
+   "size": [
+    0.95,
+    6.95,
+    0.95
+   ],
+   "material": "wall_dark",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.8078,
+    0.7843,
+    0.7608
+   ],
+   "group": "pillar"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    34.1,
+    0.0,
+    49.5
+   ],
+   "size": [
+    1.0,
+    0.9,
+    1.0
+   ],
+   "material": "floor_step",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.8078,
+    0.7843,
+    0.7608
+   ],
+   "group": "fixture"
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    34.1,
+    0.0,
+    34.1
+   ],
+   "size": [
+    1.05,
+    1.05,
+    1.05
+   ]
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    34.1,
+    1.05,
+    34.1
+   ],
+   "size": [
+    0.88,
+    0.88,
+    0.88
+   ]
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    53.9,
+    0.0,
+    42.9
+   ],
+   "size": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "kind": "barrel",
+   "pos": [
+    31.9,
+    0.0,
+    31.9
+   ],
+   "size": [
+    0.72,
+    0.95,
+    0.72
+   ]
+  },
+  {
+   "kind": "barrel",
+   "pos": [
+    53.9,
+    0.0,
+    47.3
+   ],
+   "size": [
+    0.72,
+    0.95,
+    0.72
+   ]
+  },
+  {
+   "kind": "block",
+   "pos": [
+    14.3,
+    0.0,
+    49.28
+   ],
+   "size": [
+    2.2,
+    0.86,
+    0.8
+   ],
+   "material": "floor_wood_dark",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.8941,
+    0.8392,
+    0.7686
+   ],
+   "group": "fixture"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    9.9,
+    0.0,
+    47.3
+   ],
+   "size": [
+    1.0,
+    0.9,
+    1.0
+   ],
+   "material": "floor_step",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.8078,
+    0.7843,
+    0.7608
+   ],
+   "group": "fixture"
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    14.3,
+    0.0,
+    34.1
+   ],
+   "size": [
+    1.1,
+    1.1,
+    1.1
+   ]
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    14.3,
+    1.1,
+    34.1
+   ],
+   "size": [
+    0.92,
+    0.92,
+    0.92
+   ]
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    18.7,
+    0.0,
+    34.1
+   ],
+   "size": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "kind": "barrel",
+   "pos": [
+    7.7,
+    0.0,
+    38.5
+   ],
+   "size": [
+    0.72,
+    0.95,
+    0.72
+   ]
+  },
+  {
+   "kind": "barrel",
+   "pos": [
+    18.7,
+    0.0,
+    49.28
+   ],
+   "size": [
+    0.72,
+    0.95,
+    0.72
+   ]
+  },
+  {
+   "kind": "block",
+   "pos": [
+    75.9,
+    0.0,
+    30.47
+   ],
+   "size": [
+    3.0,
+    1.15,
+    1.2
+   ],
+   "material": "floor_step",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.8078,
+    0.7843,
+    0.7608
+   ],
+   "group": "fixture"
+  },
+  {
+   "kind": "bench",
+   "pos": [
+    71.5,
+    0.0,
+    36.3
+   ],
+   "size": [
+    0.62,
+    0.72,
+    2.1
+   ],
+   "material": "floor_wood_dark",
+   "tint": [
+    0.8392,
+    0.7686,
+    0.6745
+   ]
+  },
+  {
+   "kind": "bench",
+   "pos": [
+    80.3,
+    0.0,
+    36.3
+   ],
+   "size": [
+    0.62,
+    0.72,
+    2.1
+   ],
+   "material": "floor_wood_dark",
+   "tint": [
+    0.8392,
+    0.7686,
+    0.6745
+   ]
+  },
+  {
+   "kind": "bench",
+   "pos": [
+    71.5,
+    0.0,
+    45.1
+   ],
+   "size": [
+    0.62,
+    0.72,
+    2.1
+   ],
+   "material": "floor_wood_dark",
+   "tint": [
+    0.8392,
+    0.7686,
+    0.6745
+   ]
+  },
+  {
+   "kind": "bench",
+   "pos": [
+    80.3,
+    0.0,
+    45.1
+   ],
+   "size": [
+    0.62,
+    0.72,
+    2.1
+   ],
+   "material": "floor_wood_dark",
+   "tint": [
+    0.8392,
+    0.7686,
+    0.6745
+   ]
+  },
+  {
+   "kind": "block",
+   "pos": [
+    36.3,
+    2.8,
+    7.7
+   ],
+   "size": [
+    0.9,
+    6.15,
+    0.9
+   ],
+   "material": "wall_cursed",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.6588,
+    0.6353,
+    0.7451
+   ],
+   "group": "pillar"
+  },
+  {
+   "kind": "block",
+   "pos": [
+    51.7,
+    2.8,
+    7.7
+   ],
+   "size": [
+    0.9,
+    6.15,
+    0.9
+   ],
+   "material": "wall_cursed",
+   "solid": true,
+   "round": false,
+   "tint": [
+    0.6588,
+    0.6353,
+    0.7451
+   ],
+   "group": "pillar"
+  },
+  {
+   "kind": "crate",
+   "pos": [
+    51.7,
+    2.8,
+    14.3
+   ],
+   "size": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  }
+ ],
+ "pickups": [
+  {
+   "kind": "sigil",
+   "pos": [
+    34.1,
+    0.9,
+    49.5
+   ]
+  },
+  {
+   "kind": "ammo_bullets",
+   "pos": [
+    40.7,
+    0.0,
+    34.1
+   ]
+  },
+  {
+   "kind": "health_s",
+   "pos": [
+    53.9,
+    0.0,
+    38.5
+   ]
+  },
+  {
+   "kind": "ammo_shells",
+   "pos": [
+    42.9,
+    0.0,
+    49.5
+   ]
+  },
+  {
+   "kind": "weapon_smg",
+   "pos": [
+    9.9,
+    0.0,
+    42.9
+   ]
+  },
+  {
+   "kind": "ammo_smg",
+   "pos": [
+    7.7,
+    0.0,
+    45.1
+   ]
+  },
+  {
+   "kind": "armor",
+   "pos": [
+    7.7,
+    0.0,
+    34.1
+   ]
+  },
+  {
+   "kind": "health_s",
+   "pos": [
+    18.7,
+    0.0,
+    31.9
+   ]
+  },
+  {
+   "kind": "ammo_bullets",
+   "pos": [
+    18.7,
+    0.0,
+    42.9
+   ]
+  },
+  {
+   "kind": "sigil",
+   "pos": [
+    9.9,
+    0.9,
+    47.3
+   ]
+  },
+  {
+   "kind": "weapon_shotgun",
+   "pos": [
+    75.9,
+    0.0,
+    34.1
+   ]
+  },
+  {
+   "kind": "sigil",
+   "pos": [
+    75.9,
+    1.15,
+    30.58
+   ]
+  },
+  {
+   "kind": "ammo_shells",
+   "pos": [
+    73.7,
+    0.0,
+    49.5
+   ]
+  },
+  {
+   "kind": "health_s",
+   "pos": [
+    69.3,
+    0.0,
+    47.3
+   ]
+  },
+  {
+   "kind": "armor",
+   "pos": [
+    80.3,
+    0.0,
+    31.9
+   ]
+  },
+  {
+   "kind": "health_l",
+   "pos": [
+    82.5,
+    0.0,
+    49.5
+   ]
+  },
+  {
+   "kind": "health_l",
+   "pos": [
+    42.9,
+    2.8,
+    5.5
+   ]
+  },
+  {
+   "kind": "armor",
+   "pos": [
+    45.1,
+    2.8,
+    14.3
+   ]
+  },
+  {
+   "kind": "ammo_smg",
+   "pos": [
+    36.3,
+    2.8,
+    3.3
+   ]
+  }
+ ],
+ "enemies": [
+  {
+   "type": "guard",
+   "pos": [
+    40.7,
+    0.0,
+    47.3
+   ],
+   "yawDeg": 200.0
+  },
+  {
+   "type": "guard",
+   "pos": [
+    49.5,
+    0.0,
+    42.9
+   ],
+   "yawDeg": 270.0
+  },
+  {
+   "type": "guard",
+   "pos": [
+    42.9,
+    0.0,
+    36.3
+   ],
+   "yawDeg": 90.0
+  },
+  {
+   "type": "guard",
+   "pos": [
+    38.5,
+    0.0,
+    29.7
+   ],
+   "yawDeg": 180.0
+  },
+  {
+   "type": "elite",
+   "pos": [
+    51.7,
+    0.0,
+    34.1
+   ],
+   "yawDeg": 200.0
+  },
+  {
+   "type": "guard",
+   "pos": [
+    16.5,
+    0.0,
+    42.9
+   ],
+   "yawDeg": 270.0
+  },
+  {
+   "type": "guard",
+   "pos": [
+    12.1,
+    0.0,
+    36.3
+   ],
+   "yawDeg": 135.0
+  },
+  {
+   "type": "elite",
+   "pos": [
+    73.7,
+    0.0,
+    36.3
+   ],
+   "yawDeg": 170.0
+  },
+  {
+   "type": "elite",
+   "pos": [
+    78.1,
+    0.0,
+    47.3
+   ],
+   "yawDeg": 200.0
+  },
+  {
+   "type": "guard",
+   "pos": [
+    73.7,
+    0.0,
+    40.7
+   ],
+   "yawDeg": 180.0
+  },
+  {
+   "type": "guard",
+   "pos": [
+    78.1,
+    0.0,
+    49.5
+   ],
+   "yawDeg": 240.0
+  },
+  {
+   "type": "inquisitor",
+   "pos": [
+    42.9,
+    2.8,
+    9.9
+   ],
+   "yawDeg": 180.0
+  },
+  {
+   "type": "elite",
+   "pos": [
+    38.5,
+    2.8,
+    12.1
+   ],
+   "yawDeg": 130.0
+  },
+  {
+   "type": "elite",
+   "pos": [
+    49.5,
+    2.8,
+    12.1
+   ],
+   "yawDeg": 230.0
+  }
+ ],
+ "zones": [
+  {
+   "name": "黑曜圣所",
+   "min": [
+    30.8,
+    0.0,
+    0.0
+   ],
+   "max": [
+    57.2,
+    0.0,
+    17.6
+   ]
+  },
+  {
+   "name": "圣所石阶",
+   "min": [
+    39.6,
+    0.0,
+    17.6
+   ],
+   "max": [
+    48.4,
+    0.0,
+    26.4
+   ]
+  },
+  {
+   "name": "军械库",
+   "min": [
+    0.0,
+    0.0,
+    26.4
+   ],
+   "max": [
+    24.2,
+    0.0,
+    55.0
+   ]
+  },
+  {
+   "name": "沉钟礼拜堂",
+   "min": [
+    66.0,
+    0.0,
+    24.2
+   ],
+   "max": [
+    88.0,
+    0.0,
+    57.2
+   ]
+  },
+  {
+   "name": "黑曜前庭",
+   "min": [
+    0.0,
+    0.0,
+    61.6
+   ],
+   "max": [
+    88.0,
+    0.0,
+    79.2
+   ]
+  },
+  {
+   "name": "前庭走廊",
+   "min": [
+    39.6,
+    0.0,
+    52.8
+   ],
+   "max": [
+    48.4,
+    0.0,
+    61.6
+   ]
+  }
+ ],
+ "landmarks": [
+  {
+   "kind": "banner",
+   "pos": [
+    36.3,
+    2.45,
+    26.26
+   ],
+   "size": [
+    0.74,
+    1.48
+   ]
+  },
+  {
+   "kind": "banner",
+   "pos": [
+    51.7,
+    2.45,
+    26.26
+   ],
+   "size": [
+    0.74,
+    1.48
+   ]
+  },
+  {
+   "kind": "portal",
+   "pos": [
+    44.0,
+    2.83,
+    2.464
+   ],
+   "size": [
+    1.72,
+    2.3
+   ],
+   "trigger": [
+    44.0,
+    2.8,
+    4.29
+   ],
+   "triggerRadius": 1.05
+  }
+ ]
+}
