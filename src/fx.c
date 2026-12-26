@@ -589,11 +589,11 @@ void Pickups_Reset(void)
 
 /*
  * Pickup_Spawn —— 在指定世界坐标（x, 底部高度 y, z）生成一个关卡固定拾取物。
- * 返回：false = 池已满（MAX_PICKUPS 72）。
- * 调用者：level.c 的 Level_ReloadLayoutAndSpawn()。
+ * kind 是 resources/defs/pickups.json 中的下标。
  */
 bool Pickup_Spawn(PickupKind kind, Vector3 pos)
 {
+    if (kind < 0 || kind >= g_pickupTypeCount) return false;
     for (int i = 0; i < MAX_PICKUPS; i++) {
         Pickup *p = &g_pickups[i];
         if (p->active) continue;
@@ -608,24 +608,21 @@ bool Pickup_Spawn(PickupKind kind, Vector3 pos)
 }
 
 /*
- * Pickup_SpawnWorld —— 按世界坐标生成掉落拾取物（y 固定贴地 0.04）。
- * 防卡墙：如果落点被墙 / 实心道具挡住（World_BlockedAt），依次尝试 ±0.6m 的
- * 四个方向挪到空地；都失败就原地生成。
- * 调用者：Level_OnPropDestroyed（箱 / 桶 / 长椅掉落）、Pickup_DropLoot（敌人掉落）。
+ * Pickup_SpawnWorld —— 按世界坐标生成掉落拾取物：贴到落点脚下的可行走面（保留高台高度），
+ * 若卡在墙 / 实心道具里则按 ±0.6m 四向寻找可落点。
  */
 void Pickup_SpawnWorld(PickupKind kind, Vector3 pos)
 {
+    if (kind < 0 || kind >= g_pickupTypeCount) return;
     for (int i = 0; i < MAX_PICKUPS; i++) {
         Pickup *p = &g_pickups[i];
         if (p->active) continue;
-        p->active = true;
-        p->kind = kind;
-        /* snap to the walkable surface under the drop point (keeps plateau height) */
         bool found = false;
         float gy = World_GroundY(pos.x, pos.z, pos.y + 0.75f, &found);
-        if (!found) { p->active = false; continue; }
+        if (!found) continue;
+        p->active = true;
+        p->kind = kind;
         p->pos = (Vector3){ pos.x, gy + 0.04f, pos.z };
-        /* nudge drops off walls / solid props a little */
         if (World_BlockedAt3D(p->pos.x, p->pos.z, 0.30f, gy + 0.08f, gy + 0.85f)) {
             static const float ox[4] = { 0.6f, -0.6f, 0.0f, 0.0f };
             static const float oz[4] = { 0.0f, 0.0f, 0.6f, -0.6f };
@@ -645,43 +642,16 @@ void Pickup_SpawnWorld(PickupKind kind, Vector3 pos)
     }
 }
 
-/*
- * Pickup_DropLoot —— 敌人死亡掉落表（与道具掉落表 Level_OnPropDestroyed 独立）。
- *   ENEMY_GUARD      36% 概率：子弹 / 绷带 / 霰弹 / 护甲（按 r 分段）；
- *   ENEMY_ELITE      68% 概率：护甲 / 治疗药剂 / SMG 弹药 / 霰弹；
- *   ENEMY_INQUISITOR 必掉 3 件：治疗药剂 + 护甲 + SMG 弹药（错开 ±0.7m 摆放）。
- * 调用者：Enemy_TakeDamage（死亡时）。
- */
+/* 敌人死亡掉落：按 enemies.json 的 lootTable 解释掉落表（不认识的种类直接忽略）。 */
 void Pickup_DropLoot(Vector3 pos, EnemyType type)
 {
-    int r = rand() % 100;
-    if (type == ENEMY_GUARD) {
-        if (r < 36) {
-            if (r < 13) Pickup_SpawnWorld(PICKUP_AMMO_BULLETS, pos);
-            else if (r < 24) Pickup_SpawnWorld(PICKUP_HEALTH_S, pos);
-            else if (r < 30) Pickup_SpawnWorld(PICKUP_AMMO_SHELLS, pos);
-            else Pickup_SpawnWorld(PICKUP_ARMOR, pos);
-        }
-    } else if (type == ENEMY_ELITE) {
-        if (r < 68) {
-            if (r < 20) Pickup_SpawnWorld(PICKUP_ARMOR, pos);
-            else if (r < 40) Pickup_SpawnWorld(PICKUP_HEALTH_L, pos);
-            else if (r < 58) Pickup_SpawnWorld(PICKUP_AMMO_SMG, pos);
-            else Pickup_SpawnWorld(PICKUP_AMMO_SHELLS, pos);
-        }
-    } else {
-        Pickup_SpawnWorld(PICKUP_HEALTH_L, (Vector3){ pos.x + 0.7f, pos.y, pos.z });
-        Pickup_SpawnWorld(PICKUP_ARMOR, (Vector3){ pos.x - 0.7f, pos.y, pos.z });
-        Pickup_SpawnWorld(PICKUP_AMMO_SMG, (Vector3){ pos.x, pos.y, pos.z + 0.7f });
-    }
+    if (type < 0 || type >= g_enemyTypeCount) return;
+    Level_DropLootTable(g_enemyDefs[type].lootTable, pos);
 }
 
 /*
- * Pickup_UpdateAll —— 每帧拾取检测（仅 STATE_PLAYING 调用）。
- *   1) 递增 age，出生 0.2 秒内不可拾取（防止刚扔出来就被瞬间吸走）；
- *   2) 玩家阵亡时跳过；
- *   3) 只比较水平距离（忽略高度，所以台面上的圣印也能从地面捡到）；
- *   4) Player_CanPickup → Player_Pickup，成功则关闭该槽位。
+ * Pickup_UpdateAll —— 每帧拾取检测（仅 STATE_PLAYING 调用）：
+ * 使用原型里的 pickupRadius；高度差超过 1.6m（不同楼层 / 高台边缘）不可拾取。
  */
 void Pickup_UpdateAll(float dt)
 {
@@ -690,46 +660,35 @@ void Pickup_UpdateAll(float dt)
         if (!p->active) continue;
         p->age += dt;
         if (p->age < 0.20f || g_player.dead) continue;
+        if (p->kind < 0 || p->kind >= g_pickupTypeCount) continue;
         float dx = p->pos.x - g_player.pos.x, dz = p->pos.z - g_player.pos.z;
-        float r = (p->kind == PICKUP_SIGIL) ? 1.45f : 1.15f;
+        float r = g_pickupTypes[p->kind].radius;
         if (dx * dx + dz * dz > r * r) continue;
-        if (fabsf(p->pos.y - g_player.pos.y) > 1.6f) continue;   /* different storey / plateau */
+        if (fabsf(p->pos.y - g_player.pos.y) > 1.6f) continue;
         if (!Player_CanPickup(p->kind)) continue;
-        if (Player_Pickup(p->kind)) {
-            p->active = false;
-        }
+        if (Player_Pickup(p->kind)) p->active = false;
     }
 }
 
-/*
- * Pickup_DrawAll —— 把拾取物画成带上下浮动（bob）的 billboard。
- *   尺寸：普通 0.58m，护甲 0.64，大治疗 0.68，武器 0.92，圣印 0.86（带脉冲呼吸与更高浮动）。
- *   参数：(cam, camPos) 当前未使用（保留接口），time 为全局时间（驱动动画）。
- *   调用者：Render_Frame()（3D 阶段的 billboard 循环中）。
- */
+/* 拾取物绘制数据来自 pickups.json：texture / size / bobAmp / bobSpeed / pulse / tint。 */
 void Pickup_DrawAll(Camera3D cam, Vector3 camPos, float time)
 {
     (void)cam; (void)camPos;
     for (int i = 0; i < MAX_PICKUPS; i++) {
         Pickup *p = &g_pickups[i];
-        if (!p->active) continue;
-        float w = 0.58f, h = 0.58f;
-        float bob = sinf(time * 2.3f + p->phase) * 0.06f;
-        Color tint = WHITE;
-        switch (p->kind) {
-            case PICKUP_HEALTH_L: w = h = 0.68f; tint = (Color){ 255, 240, 228, 255 }; break;
-            case PICKUP_ARMOR: w = h = 0.64f; break;
-            case PICKUP_WEAPON_SHOTGUN: case PICKUP_WEAPON_SMG: w = h = 0.92f; break;
-            case PICKUP_SIGIL: {
-                w = h = 0.86f + sinf(time * 3.0f + p->phase) * 0.04f;
-                bob = sinf(time * 2.0f + p->phase) * 0.14f;
-                float pulse = 0.82f + 0.18f * sinf(time * 4.0f + p->phase);
-                tint = (Color){ 255, (unsigned char)(235 * pulse), (unsigned char)(215 * pulse), 255 };
-                break;
-            }
-            default: break;
+        if (!p->active || p->kind < 0 || p->kind >= g_pickupTypeCount) continue;
+        const PickupTypeDef *d = &g_pickupTypes[p->kind];
+        float w = d->size, h = d->size;
+        float bob = sinf(time * d->bobSpeed + p->phase) * d->bobAmp;
+        Color tint = d->tint;
+        if (d->pulse) {
+            float pulse = 0.82f + 0.18f * sinf(time * 4.0f + p->phase);
+            tint.r = (unsigned char)(fminf(255.0f, tint.r * (0.78f + 0.22f * pulse)));
+            tint.g = (unsigned char)(fminf(255.0f, tint.g * pulse));
+            tint.b = (unsigned char)(fminf(255.0f, tint.b * pulse));
+            w = h = d->size + 0.04f * sinf(time * 3.0f + p->phase);
         }
         Vector3 pos = { p->pos.x, p->pos.y + 0.22f + bob, p->pos.z };
-        Render_DrawBillboard(g_texPickup[p->kind], (Vector4){ 0, 0, 1, 1 }, pos, w, h, tint);
+        Render_DrawBillboard(d->tex, (Vector4){ 0.0f, 0.0f, 1.0f, 1.0f }, pos, w, h, tint);
     }
 }

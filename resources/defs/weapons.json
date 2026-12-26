@@ -1,0 +1,213 @@
+{
+  "weapons": [
+    {
+      "id": "pistol",
+      "nameCN": "手枪",
+      "nameEN": "PISTOL",
+      "magSize": 12,
+      "maxReserve": 96,
+      "pellets": 1,
+      "damage": 22.0,
+      "spreadDeg": 1.3,
+      "fireDelay": 0.33,
+      "reloadTime": 1.05,
+      "autoFire": false,
+      "range": 44.0,
+      "recoilPitch": 1.7,
+      "recoilYaw": 0.55,
+      "headMult": 2.6,
+      "sound": "pistol",
+      "viewProfile": "pistol",
+      "sprites": {
+        "idle": "sprites/view_pistol.png",
+        "fire": "sprites/view_pistol_fire.png",
+        "ui": "ui/weapon_pistol.png"
+      },
+      "anchor": [
+        892.0,
+        820.0
+      ],
+      "muzzleIdle": [
+        -30.0,
+        -324.0
+      ],
+      "muzzleFire": [
+        0.0,
+        -384.0
+      ],
+      "flashSize": 170.0,
+      "muzzleTime": 0.085,
+      "muzzlePower": 0.58,
+      "shake": 0.34,
+      "muzzleSize": 1.0,
+      "aimSpread": 0.38,
+      "pumpTime": 0.0,
+      "kick": {
+        "x": 9.0,
+        "y": 30.0,
+        "roll": 4.6,
+        "equipRoll": -5.0,
+        "reloadDrop": 108.0
+      },
+      "gunOffset": [
+        0.14,
+        -0.075,
+        0.52
+      ],
+      "reticle": {
+        "gap": 6.0,
+        "spread": 6.0,
+        "arm": 7.0
+      },
+      "viewKick": 0.98,
+      "fovKick": 2.9,
+      "noiseRadius": 15.0,
+      "fireVolume": 0.87,
+      "impactVolume": 0.29,
+      "comboTime": 1.25
+    },
+    {
+      "id": "shotgun",
+      "nameCN": "霰弹枪",
+      "nameEN": "SHOTGUN",
+      "magSize": 6,
+      "maxReserve": 36,
+      "pellets": 8,
+      "damage": 11.0,
+      "spreadDeg": 5.2,
+      "fireDelay": 0.8,
+      "reloadTime": 1.6,
+      "autoFire": false,
+      "range": 20.0,
+      "recoilPitch": 3.6,
+      "recoilYaw": 1.1,
+      "headMult": 1.7,
+      "sound": "shotgun",
+      "viewProfile": "shotgun",
+      "sprites": {
+        "idle": "sprites/view_shotgun.png",
+        "fire": "sprites/view_shotgun_fire.png",
+        "ui": "ui/weapon_shotgun.png"
+      },
+      "anchor": [
+        648.0,
+        826.0
+      ],
+      "muzzleIdle": [
+        0.0,
+        -346.0
+      ],
+      "muzzleFire": [
+        0.0,
+        -356.0
+      ],
+      "flashSize": 330.0,
+      "muzzleTime": 0.125,
+      "muzzlePower": 0.8,
+      "shake": 1.15,
+      "muzzleSize": 1.65,
+      "aimSpread": 1.0,
+      "pumpTime": 0.38,
+      "kick": {
+        "x": -18.0,
+        "y": 46.0,
+        "roll": 5.4,
+        "equipRoll": 6.0,
+        "reloadDrop": 108.0
+      },
+      "gunOffset": [
+        0.075,
+        -0.058,
+        0.5
+      ],
+      "reticle": {
+        "gap": 11.0,
+        "spread": 19.0,
+        "arm": 9.0,
+        "color": [
+          255,
+          236,
+          196,
+          240
+        ]
+      },
+      "viewKick": 1.18,
+      "fovKick": 6.6,
+      "noiseRadius": 19.0,
+      "fireVolume": 1.0,
+      "impactVolume": 0.44,
+      "comboTime": 1.25
+    },
+    {
+      "id": "smg",
+      "nameCN": "冲锋枪",
+      "nameEN": "SMG",
+      "magSize": 32,
+      "maxReserve": 160,
+      "pellets": 1,
+      "damage": 13.0,
+      "spreadDeg": 2.7,
+      "fireDelay": 0.085,
+      "reloadTime": 1.45,
+      "autoFire": true,
+      "range": 36.0,
+      "recoilPitch": 0.85,
+      "recoilYaw": 0.7,
+      "headMult": 2.0,
+      "sound": "smg",
+      "viewProfile": "smg",
+      "sprites": {
+        "idle": "sprites/view_smg.png",
+        "fire": "sprites/view_smg.png",
+        "fireB": "sprites/view_smg_b.png",
+        "ui": "ui/weapon_smg.png"
+      },
+      "anchor": [
+        892.0,
+        800.0
+      ],
+      "muzzleIdle": [
+        0.0,
+        -300.0
+      ],
+      "muzzleFire": [
+        0.0,
+        -294.0
+      ],
+      "muzzleFireB": [
+        0.0,
+        -270.0
+      ],
+      "flashSize": 100.0,
+      "muzzleTime": 0.065,
+      "muzzlePower": 0.4,
+      "shake": 0.12,
+      "muzzleSize": 0.78,
+      "aimSpread": 0.38,
+      "pumpTime": 0.0,
+      "kick": {
+        "x": 3.0,
+        "y": 9.0,
+        "roll": 1.0,
+        "equipRoll": 6.0,
+        "reloadDrop": 132.0
+      },
+      "gunOffset": [
+        0.1,
+        -0.06,
+        0.5
+      ],
+      "reticle": {
+        "gap": 7.0,
+        "spread": 11.0,
+        "arm": 6.0
+      },
+      "viewKick": 0.55,
+      "fovKick": 1.15,
+      "noiseRadius": 13.0,
+      "fireVolume": 0.6,
+      "impactVolume": 0.29,
+      "comboTime": 0.94
+    }
+  ]
+}

@@ -105,7 +105,8 @@ static int s_enemyDefCount = 0;
 static Vector3 s_spawnPos = { 0 };
 static float s_spawnYaw = 0.0f;
 static Atmosphere s_atmo = {
-    { 0.115f, 0.135f, 0.205f }, { 0.060f, 0.050f, 0.062f },
+    { 0.19f, 0.21f, 0.30f }, { 0.09f, 0.08f, 0.10f },
+    { -0.30f, 0.85f, 0.42f }, { 0.22f, 0.25f, 0.34f },
     { 0.034f, 0.041f, 0.082f }, 9.0f, 54.0f, 0.90f, 1.0f
 };
 static bool s_levelLoaded = false;
@@ -694,33 +695,6 @@ static int HighSideFromName(const char *s)
     return HIGH_NORTH;
 }
 
-static PickupKind PickupKindFromName(const char *s)
-{
-    if (strcmp(s, "health_s") == 0) return PICKUP_HEALTH_S;
-    if (strcmp(s, "health_l") == 0) return PICKUP_HEALTH_L;
-    if (strcmp(s, "armor") == 0) return PICKUP_ARMOR;
-    if (strcmp(s, "ammo_bullets") == 0) return PICKUP_AMMO_BULLETS;
-    if (strcmp(s, "ammo_shells") == 0) return PICKUP_AMMO_SHELLS;
-    if (strcmp(s, "ammo_smg") == 0) return PICKUP_AMMO_SMG;
-    if (strcmp(s, "weapon_shotgun") == 0) return PICKUP_WEAPON_SHOTGUN;
-    if (strcmp(s, "weapon_smg") == 0) return PICKUP_WEAPON_SMG;
-    return PICKUP_SIGIL;
-}
-
-static EnemyType EnemyTypeFromName(const char *s)
-{
-    if (strcmp(s, "elite") == 0) return ENEMY_ELITE;
-    if (strcmp(s, "inquisitor") == 0) return ENEMY_INQUISITOR;
-    return ENEMY_GUARD;
-}
-
-static int MaterialDamageClass(const char *name)
-{
-    if (strstr(name, "barrel")) return PROP_MAT_METAL;
-    if (strstr(name, "wood") || strstr(name, "crate")) return PROP_MAT_WOOD;
-    return PROP_MAT_STONE;
-}
-
 static void LoadAtmosphere(const JsonValue *root)
 {
     const JsonValue *a = Json_Get(root, "atmosphere");
@@ -728,6 +702,8 @@ static void LoadAtmosphere(const JsonValue *root)
     float v[3];
     if (Json_NumArray(Json_Get(a, "ambientSky"), v, 3) == 3) { s_atmo.ambientSky[0] = v[0]; s_atmo.ambientSky[1] = v[1]; s_atmo.ambientSky[2] = v[2]; }
     if (Json_NumArray(Json_Get(a, "ambientGround"), v, 3) == 3) { s_atmo.ambientGround[0] = v[0]; s_atmo.ambientGround[1] = v[1]; s_atmo.ambientGround[2] = v[2]; }
+    if (Json_NumArray(Json_Get(a, "keyDir"), v, 3) == 3) { s_atmo.keyDir[0] = v[0]; s_atmo.keyDir[1] = v[1]; s_atmo.keyDir[2] = v[2]; }
+    if (Json_NumArray(Json_Get(a, "keyColor"), v, 3) == 3) { s_atmo.keyColor[0] = v[0]; s_atmo.keyColor[1] = v[1]; s_atmo.keyColor[2] = v[2]; }
     if (Json_NumArray(Json_Get(a, "fogColor"), v, 3) == 3) { s_atmo.fogColor[0] = v[0]; s_atmo.fogColor[1] = v[1]; s_atmo.fogColor[2] = v[2]; }
     s_atmo.fogStart = (float)Json_Num(Json_Get(a, "fogStart"), s_atmo.fogStart);
     s_atmo.fogEnd = (float)Json_Num(Json_Get(a, "fogEnd"), s_atmo.fogEnd);
@@ -862,45 +838,23 @@ static void LoadProps(const JsonValue *root)
     int n = Json_Count(arr);
     for (int i = 0; i < n && s_propDefCount < MAX_PROP_DEFS; i++) {
         const JsonValue *o = Json_At(arr, i);
-        const char *kind = Json_Str(Json_Get(o, "kind"), "block");
-        PropDef *pd = &s_propDefs[s_propDefCount];
+        const char *typeName = Json_Str(Json_Get(o, "type"), "");
+        int ti = Content_FindPropType(typeName);
+        if (ti < 0) { TraceLog(LOG_WARNING, "Level: unknown prop type '%s'", typeName); continue; }
+        const PropTypeDef *pt = &g_propTypes[ti];
+        PropDef *pd = &s_propDefs[s_propDefCount++];
         memset(pd, 0, sizeof(*pd));
+        pd->type = ti;
         pd->pos = Vec3FromJson(Json_Get(o, "pos"), (Vector3){ 0, 0, 0 });
-        pd->size = Vec3FromJson(Json_Get(o, "size"), (Vector3){ 1, 1, 1 });
-        pd->hp = -1.0f;
-        pd->loot = 0;
-        if (strcmp(kind, "crate") == 0) {
-            pd->kind = 1;
-            int mat = FindMaterial(Json_Str(Json_Get(o, "material"), "crate"));
-            pd->material = mat >= 0 ? mat : FindMaterial("crate");
-            pd->solid = true; pd->round = false;
-            pd->tint = TintFromJson(Json_Get(o, "tint"), (Color){ 236, 228, 216, 255 });
-            pd->hp = 40.0f; pd->mat = PROP_MAT_WOOD; pd->loot = 1;
-        } else if (strcmp(kind, "barrel") == 0) {
-            pd->kind = 2;
-            int mat = FindMaterial(Json_Str(Json_Get(o, "material"), "barrel"));
-            pd->material = mat >= 0 ? mat : FindMaterial("barrel");
-            pd->solid = true; pd->round = true;
-            pd->tint = TintFromJson(Json_Get(o, "tint"), (Color){ 226, 226, 232, 255 });
-            pd->hp = 32.0f; pd->mat = PROP_MAT_METAL; pd->loot = 2;
-        } else if (strcmp(kind, "bench") == 0) {
-            pd->kind = 3;
-            int mat = FindMaterial(Json_Str(Json_Get(o, "material"), "floor_wood_dark"));
-            pd->material = mat >= 0 ? mat : 0;
-            pd->solid = true; pd->round = false;
-            pd->tint = TintFromJson(Json_Get(o, "tint"), (Color){ 214, 196, 172, 255 });
-            pd->hp = 70.0f; pd->mat = PROP_MAT_WOOD; pd->loot = 3;
-        } else {
-            pd->kind = 0;
-            int mat = FindMaterial(Json_Str(Json_Get(o, "material"), "floor_step"));
-            pd->material = mat >= 0 ? mat : 0;
-            pd->solid = Json_Bool(Json_Get(o, "solid"), 1) != 0;
-            pd->round = Json_Bool(Json_Get(o, "round"), 0) != 0;
-            pd->tint = TintFromJson(Json_Get(o, "tint"), WHITE);
-            pd->mat = MaterialDamageClass(s_materials[pd->material].name);
-        }
-        if (pd->material < 0) pd->material = 0;
-        s_propDefCount++;
+        pd->size = Vec3FromJson(Json_Get(o, "size"), (Vector3){ pt->size[0], pt->size[1], pt->size[2] });
+        pd->material = pt->material >= 0 ? pt->material : 0;
+        pd->solid = pt->solid;
+        pd->round = pt->shape == 1;
+        Color defTint = { (unsigned char)(pt->tint[0] * 255.0f), (unsigned char)(pt->tint[1] * 255.0f), (unsigned char)(pt->tint[2] * 255.0f), 255 };
+        pd->tint = TintFromJson(Json_Get(o, "tint"), defTint);
+        pd->hp = pt->hp > 0.0f ? pt->hp : -1.0f;
+        pd->mat = pt->damageClass;
+        pd->lootTable = pt->lootTable;
     }
 }
 
@@ -910,8 +864,11 @@ static void LoadPickupDefs(const JsonValue *root)
     int n = Json_Count(arr);
     for (int i = 0; i < n && s_pickupDefCount < MAX_PICKUP_DEFS; i++) {
         const JsonValue *o = Json_At(arr, i);
+        const char *id = Json_Str(Json_Get(o, "kind"), "");
+        int ki = Content_FindPickup(id);
+        if (ki < 0) { TraceLog(LOG_WARNING, "Level: unknown pickup kind '%s'", id); continue; }
         PickupDef *pd = &s_pickupDefs[s_pickupDefCount++];
-        pd->kind = PickupKindFromName(Json_Str(Json_Get(o, "kind"), "health_s"));
+        pd->kind = ki;
         pd->pos = Vec3FromJson(Json_Get(o, "pos"), (Vector3){ 0, 0, 0 });
     }
 }
@@ -922,8 +879,11 @@ static void LoadEnemyDefs(const JsonValue *root)
     int n = Json_Count(arr);
     for (int i = 0; i < n && s_enemyDefCount < MAX_ENEMY_SPAWNS; i++) {
         const JsonValue *o = Json_At(arr, i);
+        const char *id = Json_Str(Json_Get(o, "type"), "");
+        int ti = Content_FindEnemy(id);
+        if (ti < 0) { TraceLog(LOG_WARNING, "Level: unknown enemy type '%s'", id); continue; }
         EnemySpawnDef *ed = &s_enemyDefs[s_enemyDefCount++];
-        ed->type = EnemyTypeFromName(Json_Str(Json_Get(o, "type"), "guard"));
+        ed->type = ti;
         ed->pos = Vec3FromJson(Json_Get(o, "pos"), (Vector3){ 0, 0, 0 });
         ed->yawDeg = (float)Json_Num(Json_Get(o, "yawDeg"), 0.0);
     }
@@ -993,6 +953,13 @@ bool World_LoadLevel(const char *path)
 
     LoadAtmosphere(root);
     LoadMaterialDefs(root);
+    for (int i = 0; i < g_propTypeCount; i++) {
+        g_propTypes[i].material = FindMaterial(g_propTypes[i].materialName);
+        if (g_propTypes[i].material < 0) {
+            TraceLog(LOG_WARNING, "Content: prop type '%s' references unknown material '%s'", g_propTypes[i].id, g_propTypes[i].materialName);
+            g_propTypes[i].material = 0;
+        }
+    }
     LoadBrushes(root);
     LoadDoors(root);
     LoadLights(root);
@@ -1318,7 +1285,7 @@ void World_DamageProp(int idx, float dmg, Vector3 hitPos, Vector3 dir)
     FX_SpawnDebris(hitPos, dir, p->mat, pieces, true);
     FX_SpawnDust(centre, metal ? 6 : 12, metal ? (Color){ 150, 150, 158, 120 } : (Color){ 170, 142, 106, 140 });
     float pitch = 0.92f + 0.16f * ((float)rand() / (float)RAND_MAX);
-    Assets_PlaySfxPitch(p->loot == 3 ? SFX_BARREL_BREAK : SFX_CRATE_BREAK, 0.9f, pitch);
+    Assets_PlaySfxPitch(metal ? SFX_BARREL_BREAK : SFX_CRATE_BREAK, 0.9f, pitch);
     Level_OnPropDestroyed(p, centre);
 }
 
@@ -1353,6 +1320,8 @@ void World_SetupShader(Shader sh, const Camera3D *cam, float time)
     USetFloat(sh, "exposure", a->exposure);
     USetVec3(sh, "ambientSky", a->ambientSky);
     USetVec3(sh, "ambientGround", a->ambientGround);
+    USetVec3(sh, "keyDir", a->keyDir);
+    USetVec3(sh, "keyColor", a->keyColor);
     float cp[3] = { cam ? cam->position.x : 0.0f, cam ? cam->position.y : 0.0f, cam ? cam->position.z : 0.0f };
     USetVec3(sh, "cameraPos", cp);
     float white[4] = { 1, 1, 1, 1 };

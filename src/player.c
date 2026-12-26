@@ -71,13 +71,7 @@ Player g_player;
  *   2 冲锋枪 32/160 单发 13   散布 2.7°  间隔 0.085s 装填 1.45s 全自动  爆头 ×2.0
  * 字段含义见 game.h 的 WeaponDef 注释。
  */
-const WeaponDef g_weaponDefs[3] = {
-    /* nameCN, nameEN, magSize, maxReserve, pellets, damage, spreadDeg, fireDelay, reloadTime,
-       autoFire, range, recoilPitch, recoilYaw, sound, viewTex, headMult */
-    { "手枪",   "PISTOL",  12,  96, 1, 22.0f, 1.3f, 0.33f, 1.05f, false, 44.0f, 1.7f, 0.55f, SFX_PISTOL,  0, 2.6f },
-    { "霰弹枪", "SHOTGUN",  6,  36, 8, 11.0f, 5.2f, 0.80f, 1.60f, false, 20.0f, 3.6f, 1.10f, SFX_SHOTGUN, 1, 1.7f },
-    { "冲锋枪", "SMG",     32, 160, 1, 13.0f, 2.7f, 0.085f, 1.45f, true, 36.0f, 0.85f, 0.70f, SFX_SMG,    2, 2.0f }
-};
+/* 武器属性表现在由 resources/defs/weapons.json 加载（见 content.c 的 g_weaponDefs[]）。 */
 
 /* 空仓提示节流计时：避免连续扣空扳机时每帧弹"弹药耗尽！" */
 static float s_emptyMsgTimer = 0.0f;
@@ -122,31 +116,36 @@ void Player_ResetForLevel(void)
         if (found) p->pos.y = gy;
     }
     p->yaw = World_SpawnYaw();
-    p->pitch = -0.03f;
-    p->health = 100.0f;
-    p->armor = 0.0f;
-    p->owned[0] = true;
-    p->owned[1] = false;
-    p->owned[2] = false;
-    p->mag[0] = g_weaponDefs[0].magSize;
-    p->reserve[0] = 48;
-    p->mag[1] = 0; p->reserve[1] = 0;
-    p->mag[2] = 0; p->reserve[2] = 0;
-    /* Dev session: weapons unlocked from the panel stay owned (with ammo) across restarts. */
-    for (int i = 1; i < 3; i++) {
+    p->pitch = g_rules.startPitch;
+    p->health = g_rules.startHealth;
+    p->armor = g_rules.startArmor;
+    /* 开局武器 / 弹匣 / 备弹来自 rules.json 的 startLoadout[]。 */
+    for (int i = 0; i < g_rules.startLoadoutCount; i++) {
+        int wi = g_rules.startLoadout[i].weapon;
+        if (wi < 0 || wi >= g_weaponCount) continue;
+        p->owned[wi] = true;
+        p->mag[wi] = g_rules.startLoadout[i].mag;
+        p->reserve[wi] = g_rules.startLoadout[i].reserve;
+    }
+    /* 开发者会话解锁的武器跨重开保留（满弹匣 + 满备弹）。 */
+    for (int i = 0; i < g_weaponCount; i++) {
         if (g_dev.unlockedWeapons[i]) {
             p->owned[i] = true;
             p->mag[i] = g_weaponDefs[i].magSize;
             p->reserve[i] = g_weaponDefs[i].maxReserve;
         }
     }
-    p->weapon = 0;
+    p->weapon = g_rules.startWeapon;
+    if (p->weapon < 0 || p->weapon >= g_weaponCount || !p->owned[p->weapon]) {
+        p->weapon = 0;
+        for (int i = 0; i < g_weaponCount; i++) if (p->owned[i]) { p->weapon = i; break; }
+    }
     p->onGround = true;
     p->eyeOffset = PLAYER_EYE;
     p->stepTimer = 0.4f;
     p->switchTimer = 0.0f;
     p->equipPhase = 1.0f;
-    p->switchTarget = 0;
+    p->switchTarget = p->weapon;
     s_emptyMsgTimer = 0.0f;
 }
 
@@ -190,7 +189,7 @@ void Player_Damage(float dmg, Vector3 from)
         p->dead = true;
         p->reloading = false;
         p->vy = 0.0f;
-        FX_Message("你倒在了黑曜堡的阴影之中……", (Color){ 210, 56, 48, 255 }, 4.0f);
+        FX_Message(Loc_Get("msg.player_dead"), (Color){ 210, 56, 48, 255 }, 4.0f);
     }
 }
 
@@ -213,20 +212,97 @@ void Player_Damage(float dmg, Vector3 from)
 bool Player_CanPickup(PickupKind kind)
 {
     Player *p = &g_player;
-    if (p->dead) return false;
-    if (g_dev.allSigils && kind == PICKUP_SIGIL) return false;
-    switch (kind) {
-        case PICKUP_HEALTH_S:
-        case PICKUP_HEALTH_L:   return p->health < 99.5f || g_dev.invulnerable;
-        case PICKUP_ARMOR:      return p->armor < 99.5f || g_dev.invulnerable;
-        case PICKUP_AMMO_BULLETS: return p->reserve[0] < g_weaponDefs[0].maxReserve;
-        case PICKUP_AMMO_SHELLS:  return p->owned[1] && p->reserve[1] < g_weaponDefs[1].maxReserve;
-        case PICKUP_AMMO_SMG:     return p->owned[2] && p->reserve[2] < g_weaponDefs[2].maxReserve;
-        case PICKUP_WEAPON_SHOTGUN: return !p->owned[1];
-        case PICKUP_WEAPON_SMG:     return !p->owned[2];
-        case PICKUP_SIGIL:      return p->sigils < 3;
-        default: return false;
+    if (p->dead || kind < 0 || kind >= g_pickupTypeCount) return false;
+    const PickupTypeDef *d = &g_pickupTypes[kind];
+    switch (d->effect) {
+        case PICKUP_EFFECT_HEALTH:
+            return p->health < g_rules.maxHealth - 0.5f || g_dev.invulnerable;
+        case PICKUP_EFFECT_ARMOR:
+            return p->armor < g_rules.maxArmor - 0.5f || g_dev.invulnerable;
+        case PICKUP_EFFECT_AMMO:
+            return d->weaponIndex >= 0 && d->weaponIndex < g_weaponCount &&
+                   p->owned[d->weaponIndex] && p->reserve[d->weaponIndex] < g_weaponDefs[d->weaponIndex].maxReserve;
+        case PICKUP_EFFECT_WEAPON:
+            return d->weaponIndex >= 0 && d->weaponIndex < g_weaponCount && !p->owned[d->weaponIndex];
+        case PICKUP_EFFECT_SIGIL:
+            return !g_dev.allSigils && p->sigils < g_rules.relicRequired;
+        default:
+            return false;
     }
+}
+
+/*
+ * Player_Pickup —— 按 pickups.json 的 effect 字段执行通用拾取效果：
+ *   health / armor：回复 amount（封顶 rules.maxHealth / maxArmor）
+ *   ammo：给 weaponIndex 对应的武器加备弹，封顶 maxReserve
+ *   weapon：获得 weaponIndex 对应武器（满弹匣、备弹至少 reserveMin），自动切到该武器
+ *   sigil：遗物计数 +1，达到 rules.relicRequired 时播报 allRelicsMessageKey
+ * 提示文本、颜色、音效、音量全部来自该拾取物原型与 locale 文案。
+ */
+bool Player_Pickup(PickupKind kind)
+{
+    Player *p = &g_player;
+    if (!Player_CanPickup(kind)) return false;
+    const PickupTypeDef *d = &g_pickupTypes[kind];
+    Color col = { (unsigned char)(d->msgColor[0] * 255.0f), (unsigned char)(d->msgColor[1] * 255.0f), (unsigned char)(d->msgColor[2] * 255.0f), 255 };
+    char nbuf[24], got[16], need[16], keybuf[16];
+    switch (d->effect) {
+        case PICKUP_EFFECT_HEALTH: {
+            float before = p->health;
+            p->health = fminf(g_rules.maxHealth, p->health + d->amount);
+            snprintf(nbuf, sizeof(nbuf), "%d", (int)(p->health - before + 0.5f));
+            FX_Message(Loc_Fmt(d->messageKey, "name", d->name, "n", nbuf, NULL), col, 2.2f);
+            Assets_PlaySfx(d->sound, d->volume);
+            break;
+        }
+        case PICKUP_EFFECT_ARMOR: {
+            float before = p->armor;
+            p->armor = fminf(g_rules.maxArmor, p->armor + d->amount);
+            snprintf(nbuf, sizeof(nbuf), "%d", (int)(p->armor - before + 0.5f));
+            FX_Message(Loc_Fmt(d->messageKey, "name", d->name, "n", nbuf, NULL), col, 2.2f);
+            Assets_PlaySfx(d->sound, d->volume);
+            break;
+        }
+        case PICKUP_EFFECT_AMMO: {
+            int wi = d->weaponIndex;
+            if (wi < 0 || wi >= g_weaponCount) return false;
+            int before = p->reserve[wi];
+            int after = before + (int)d->amount;
+            if (after > g_weaponDefs[wi].maxReserve) after = g_weaponDefs[wi].maxReserve;
+            p->reserve[wi] = after;
+            snprintf(nbuf, sizeof(nbuf), "%d", after - before);
+            FX_Message(Loc_Fmt(d->messageKey, "name", d->name, "n", nbuf, NULL), col, 2.0f);
+            Assets_PlaySfx(d->sound, d->volume);
+            break;
+        }
+        case PICKUP_EFFECT_WEAPON: {
+            int wi = d->weaponIndex;
+            if (wi < 0 || wi >= g_weaponCount) return false;
+            p->owned[wi] = true;
+            p->mag[wi] = g_weaponDefs[wi].magSize;
+            if (p->reserve[wi] < d->reserveMin) p->reserve[wi] = d->reserveMin;
+            snprintf(keybuf, sizeof(keybuf), "%d", wi + 1);
+            FX_Message(Loc_Fmt(d->messageKey, "name", d->name, "key", keybuf, NULL), col, 3.0f);
+            Assets_PlaySfx(d->sound, d->volume);
+            Player_RequestWeapon(wi);
+            break;
+        }
+        case PICKUP_EFFECT_SIGIL: {
+            p->sigils++;
+            snprintf(got, sizeof(got), "%d", p->sigils);
+            snprintf(need, sizeof(need), "%d", g_rules.relicRequired);
+            FX_Message(Loc_Fmt(d->messageKey, "name", d->name, "got", got, "need", need, NULL), col, 3.0f);
+            Assets_PlaySfx(d->sound, d->volume);
+            if (p->sigils == g_rules.relicRequired) {
+                FX_Message(Loc_Fmt(g_rules.allRelicsMessageKey, "need", need, "relic", g_rules.relicName, NULL),
+                           (Color){ 255, 214, 130, 255 }, 4.0f);
+            }
+            break;
+        }
+        default:
+            return false;
+    }
+    return true;
 }
 
 /*
@@ -245,7 +321,7 @@ bool Player_CanPickup(PickupKind kind)
 void Player_RequestWeapon(int slot)
 {
     Player *p = &g_player;
-    if (p->dead || slot < 0 || slot >= 3) return;
+    if (p->dead || slot < 0 || slot >= g_weaponCount) return;
     if (!p->owned[slot] && !g_dev.unlockedWeapons[slot]) return;
 
     if (p->holstering) {
@@ -281,105 +357,6 @@ void Player_RequestWeapon(int slot)
 static void EquipWeapon(Player *p, int w)
 {
     Player_RequestWeapon(w);
-}
-
-/*
- * Player_Pickup —— 执行拾取效果（先经 Player_CanPickup 校验）。返回 true 表示成功。
- *
- * 各类型效果：
- *   绷带 +15 生命 / 治疗药剂 +40 生命 / 锁子甲 +30 护甲（均封顶 100，各带专属提示与音效）；
- *   手枪子弹 +18、霰弹 +8、SMG 弹 +40（封顶 maxReserve）；
- *   霰弹枪 / 冲锋枪：置 owned = true、满弹匣、备弹至少 16 / 64，提示"获得新武器"并自动 EquipWeapon；
- *     ★ 注意：这里不再写 g_dev.unlockedWeapons（只有 dev.c 的 GrantAllWeapons 才写）；
- *   圣印：sigils++，集齐 3 枚时追加"沿大厅北侧石阶而上，开启铁闸"的引导消息。
- * 调用者：Pickup_UpdateAll；测试脚本可直接调用。
- */
-bool Player_Pickup(PickupKind kind)
-{
-    Player *p = &g_player;
-    if (!Player_CanPickup(kind)) return false;
-    char msg[128];
-    const Color colItem = { 240, 222, 170, 255 };
-    const Color colGood = { 150, 232, 150, 255 };
-
-    switch (kind) {
-        case PICKUP_HEALTH_S: {
-            float before = p->health;
-            p->health = fminf(100.0f, p->health + 15.0f);
-            snprintf(msg, sizeof(msg), "拾取 绷带（生命 +%d）", (int)(p->health - before + 0.5f));
-            FX_Message(msg, colGood, 2.2f);
-            Assets_PlaySfx(SFX_PICK_HEALTH, 0.7f);
-            break;
-        }
-        case PICKUP_HEALTH_L: {
-            float before = p->health;
-            p->health = fminf(100.0f, p->health + 40.0f);
-            snprintf(msg, sizeof(msg), "拾取 治疗药剂（生命 +%d）", (int)(p->health - before + 0.5f));
-            FX_Message(msg, colGood, 2.2f);
-            Assets_PlaySfx(SFX_PICK_HEALTH, 0.8f);
-            break;
-        }
-        case PICKUP_ARMOR: {
-            float before = p->armor;
-            p->armor = fminf(100.0f, p->armor + 30.0f);
-            snprintf(msg, sizeof(msg), "拾取 锁子甲（护甲 +%d）", (int)(p->armor - before + 0.5f));
-            FX_Message(msg, (Color){ 150, 196, 240, 255 }, 2.2f);
-            Assets_PlaySfx(SFX_PICK_ARMOR, 0.75f);
-            break;
-        }
-        case PICKUP_AMMO_BULLETS: {
-            int before = p->reserve[0];
-            p->reserve[0] = (p->reserve[0] + 18 > g_weaponDefs[0].maxReserve) ? g_weaponDefs[0].maxReserve : p->reserve[0] + 18;
-            snprintf(msg, sizeof(msg), "拾取 手枪弹药（+%d）", p->reserve[0] - before);
-            FX_Message(msg, colItem, 2.0f);
-            Assets_PlaySfx(SFX_PICK_AMMO, 0.7f);
-            break;
-        }
-        case PICKUP_AMMO_SHELLS: {
-            int before = p->reserve[1];
-            p->reserve[1] = (p->reserve[1] + 8 > g_weaponDefs[1].maxReserve) ? g_weaponDefs[1].maxReserve : p->reserve[1] + 8;
-            snprintf(msg, sizeof(msg), "拾取 霰弹（+%d）", p->reserve[1] - before);
-            FX_Message(msg, colItem, 2.0f);
-            Assets_PlaySfx(SFX_PICK_AMMO, 0.7f);
-            break;
-        }
-        case PICKUP_AMMO_SMG: {
-            int before = p->reserve[2];
-            p->reserve[2] = (p->reserve[2] + 40 > g_weaponDefs[2].maxReserve) ? g_weaponDefs[2].maxReserve : p->reserve[2] + 40;
-            snprintf(msg, sizeof(msg), "拾取 冲锋枪弹药（+%d）", p->reserve[2] - before);
-            FX_Message(msg, colItem, 2.0f);
-            Assets_PlaySfx(SFX_PICK_AMMO, 0.7f);
-            break;
-        }
-        case PICKUP_WEAPON_SHOTGUN:
-            p->owned[1] = true;
-            p->mag[1] = g_weaponDefs[1].magSize;
-            if (p->reserve[1] < 16) p->reserve[1] = 16;
-            FX_Message("获得新武器：霰弹枪（按 2 切换）", (Color){ 255, 214, 130, 255 }, 3.0f);
-            Assets_PlaySfx(SFX_PICK_AMMO, 0.85f);
-            EquipWeapon(p, 1);
-            break;
-        case PICKUP_WEAPON_SMG:
-            p->owned[2] = true;
-            p->mag[2] = g_weaponDefs[2].magSize;
-            if (p->reserve[2] < 64) p->reserve[2] = 64;
-            FX_Message("获得新武器：冲锋枪（按 3 切换）", (Color){ 255, 214, 130, 255 }, 3.0f);
-            Assets_PlaySfx(SFX_PICK_AMMO, 0.85f);
-            EquipWeapon(p, 2);
-            break;
-        case PICKUP_SIGIL:
-            p->sigils++;
-            snprintf(msg, sizeof(msg), "获得 黑曜圣印（%d/3）", p->sigils);
-            FX_Message(msg, (Color){ 190, 160, 255, 255 }, 3.0f);
-            Assets_PlaySfx(SFX_PICK_SIGIL, 0.85f);
-            if (p->sigils == 3) {
-                FX_Message("三枚圣印已集齐——沿大厅北侧石阶而上，开启铁闸！", (Color){ 255, 214, 130, 255 }, 4.0f);
-            }
-            break;
-        default:
-            return false;
-    }
-    return true;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -443,7 +420,7 @@ static void ResolveFiring(const WeaponDef *d, int w, Vector3 eye, Vector3 dir, V
     float rightAlign = 0.0f;
     if (e && (!rayHit || edist < tw)) {
         float dmg = d->damage;
-        if (w == 1) dmg *= ClampF(1.05f - (edist / d->range) * 0.55f, 0.40f, 1.0f);
+        if (d->pellets > 1) dmg *= ClampF(1.05f - (edist / d->range) * 0.55f, 0.40f, 1.0f);
         if (g_dev.oneShot) dmg = 99999.0f;
         if (head) dmg *= d->headMult;
         bool wasAlive = e->state != EST_DYING && e->state != EST_DEAD;
@@ -521,14 +498,14 @@ static void FireWeapon(void)
     if (!g_dev.infiniteAmmo) p->mag[w]--;
     g_game.shotsFired++;
     p->fireCooldown = d->fireDelay;
-    p->muzzleTimer = w == 0 ? 0.085f : (w == 1 ? 0.125f : 0.065f);
+    p->muzzleTimer = d->muzzleTime;
     p->hitAge = 0.0f;
     p->muzzlePitch = p->pitch + p->kickPitch * 0.20f;
     p->muzzleSide = (rand() & 1) ? 1.0f : -1.0f;
-    p->viewKick = fminf(1.45f, p->viewKick + (w == 1 ? 1.18f : (w == 0 ? 0.98f : 0.55f)));
+    p->viewKick = fminf(1.45f, p->viewKick + d->viewKick);
     p->flashFade = 1.0f;
-    p->fovKick = fminf(9.0f, p->fovKick + (w == 1 ? 6.6f : (w == 0 ? 2.9f : 1.15f)));
-    if (w == 2) p->smgCycle ^= 1;
+    p->fovKick = fminf(9.0f, p->fovKick + d->fovKick);
+    if (d->hasFireB) p->smgCycle ^= 1;   /* weapons with an alternating fire frame */
     p->shot.recoil = 1.0f;
     p->shot.damagePop = 0.0f;
     p->hitMarker = 0.0f;
@@ -538,27 +515,26 @@ static void FireWeapon(void)
     p->shot.kill = p->shot.head = p->shot.hitStrength = 0.0f;
     p->shot.left = p->muzzleSide > 0.0f;
     p->shot.hitSide = p->muzzleSide;
-    p->shot.shakeAmount = w == 0 ? 0.34f : (w == 1 ? 1.15f : 0.12f);
-    p->shot.muzzleLight = 1.0f;
-    p->shot.muzzleSize = w == 1 ? 1.65f : (w == 0 ? 1.0f : 0.78f);
-    p->shot.aimSpread = d->pellets > 1 ? 1.0f : 0.38f;
+    p->shot.shakeAmount = d->shake;
+    p->shot.muzzleLight = d->muzzleLight;
+    p->shot.muzzleSize = d->muzzleSize;
+    p->shot.aimSpread = d->aimSpread;
     /* surface under the player's feet: 1 = wood, otherwise stone */
     int noiseKind = World_SurfaceKindAt(p->pos.x, p->pos.z, p->pos.y) == 1 ? 1 : 0;
-    Assets_PlaySfxPitch(w == 1 ? SFX_SHOTGUN : (w == 2 ? SFX_SMG : SFX_PISTOL), w == 1 ? 1.0f : (w == 2 ? 0.60f : 0.87f), RandF(0.965f, 1.035f));
-    Assets_PlaySfxPitch((noiseKind == 0) ? SFX_IMPACT_STONE : SFX_IMPACT_WOOD, w == 1 ? 0.44f : 0.29f, RandF(0.93f, 1.06f));
+    Assets_PlaySfxPitch(d->sound, d->fireVolume, RandF(0.965f, 1.035f));
+    Assets_PlaySfxPitch((noiseKind == 0) ? SFX_IMPACT_STONE : SFX_IMPACT_WOOD, d->impactVolume, RandF(0.93f, 1.06f));
     p->kickVelPitch += d->recoilPitch * DEG2RAD * 17.0f;
     p->kickVelYaw += RandF(-1.0f, 1.0f) * d->recoilYaw * DEG2RAD * 9.5f;
 
-    Enemy_AlertNoise(p->pos, w == 1 ? 19.0f : (w == 0 ? 15.0f : 13.0f));
+    Enemy_AlertNoise(p->pos, d->noiseRadius);
 
     Camera3D cam = Player_GetCamera();
     Vector3 eye = cam.position;
     Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, eye));
     Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, cam.up));
-    static const Vector3 gunOffset[3] = { { .14f, -.075f, .52f }, { .075f, -.058f, .50f }, { .10f, -.060f, .50f } };
-    Vector3 muz = Vector3Add(Vector3Add(eye, Vector3Scale(right, gunOffset[w].x)), Vector3Add(Vector3Scale(cam.up, gunOffset[w].y), Vector3Scale(fwd, gunOffset[w].z)));
-    FX_SpawnMuzzleSmoke(muz, fwd, w == 1 ? (Color){168,160,150,190} : (Color){158,158,164,120});
-    if (w == 1) {
+    Vector3 muz = Vector3Add(Vector3Add(eye, Vector3Scale(right, d->gunOffset[0])), Vector3Add(Vector3Scale(cam.up, d->gunOffset[1]), Vector3Scale(fwd, d->gunOffset[2])));
+    FX_SpawnMuzzleSmoke(muz, fwd, d->viewProfile == 1 ? (Color){168,160,150,190} : (Color){158,158,164,120});
+    if (d->viewProfile == 1) {
         FX_SpawnMuzzleSmoke(Vector3Add(muz, Vector3Scale(fwd, .17f)), fwd, (Color){168,160,150,150});
         FX_SpawnMuzzleSmoke(Vector3Add(Vector3Add(muz, Vector3Scale(fwd, .34f)), Vector3Scale(right, RandF(-.08f, .08f))), fwd, (Color){150,144,136,115});
     }
@@ -567,7 +543,7 @@ static void FireWeapon(void)
     float baseSpread = d->spreadDeg * DEG2RAD * (1.0f + sinf(p->bobPhase * 2.0f) * p->bobAmount * 0.10f);
     if (w != 1) baseSpread = d->spreadDeg * DEG2RAD;
     float sp = baseSpread * (d->pellets > 1 ? 1.04f : 0.82f);
-    if (w == 1) p->pumpTimer = 0.38f;
+    if (d->viewProfile == 1) p->pumpTimer = d->pumpTime;
 
     for (int i = 0; i < d->pellets; i++) {
         // True camera direction with signed triangular jitter for shotguns; tight recoil-recovering cone for pistols/SMG.
@@ -583,7 +559,7 @@ static void FireWeapon(void)
         p->hitMarkerHead = p->shot.head;
         p->hitMarker = p->shot.killed ? p->headMarker : 0.22f;
         p->shot.combo++;
-        p->shot.comboTime = p->shot.killed ? 2.35f : (p->weapon == 2 ? 0.94f : 1.25f);
+        p->shot.comboTime = p->shot.killed ? 2.35f : g_weaponDefs[p->weapon].comboTime;
         p->shot.damagePop = p->shot.killed ? 1.0f : 0.78f;
         Assets_PlaySfxPitch(SFX_HITMARKER, p->shot.killed ? 0.36f : 0.22f, p->shot.killed ? 0.85f : (p->shot.head ? 1.17f : 1.0f));
         Assets_PlaySfx(SFX_IMPACT_KILL, p->shot.killed ? 0.29f : 0.12f);
@@ -624,14 +600,19 @@ static void UpdateInteraction(Player *p)
 
     if (!World_DoorIsGate(di)) {
         p->interactKind = 1;
-        snprintf(p->interactPrompt, sizeof(p->interactPrompt), "按 E 推开木门");
+        snprintf(p->interactPrompt, sizeof(p->interactPrompt), "%s", Loc_Get("prompt.door"));
     } else {
-        if (p->sigils >= 3 || g_dev.allSigils) {
+        int need = g_rules.gateRequiresRelics;
+        if (p->sigils >= need || g_dev.allSigils) {
             p->interactKind = 3;
-            snprintf(p->interactPrompt, sizeof(p->interactPrompt), "按 E 开启铁闸");
+            snprintf(p->interactPrompt, sizeof(p->interactPrompt), "%s", Loc_Get("prompt.gate"));
         } else {
+            char haveBuf[16], needBuf[16];
+            snprintf(haveBuf, sizeof(haveBuf), "%d", p->sigils);
+            snprintf(needBuf, sizeof(needBuf), "%d", need);
             p->interactKind = 2;
-            snprintf(p->interactPrompt, sizeof(p->interactPrompt), "铁闸紧闭 · 需集齐三枚黑曜圣印（%d/3）", p->sigils);
+            snprintf(p->interactPrompt, sizeof(p->interactPrompt), "%s",
+                     Loc_Fmt("prompt.gate_locked", "need", needBuf, "relic", g_rules.relicName, "have", haveBuf, NULL));
         }
     }
 
@@ -663,19 +644,23 @@ void Player_Interact(void)
     if (p->interactKind == 1) {
         World_OpenDoor(di);
         Assets_PlaySfx(SFX_DOOR, 0.8f);
-        FX_Message("木门吱呀着打开了", (Color){ 232, 212, 170, 255 }, 2.2f);
+        FX_Message(Loc_Get("msg.door_open"), (Color){ 232, 212, 170, 255 }, 2.2f);
         FX_SpawnDust((Vector3){ c.x, gy + 0.2f, c.z }, 8, (Color){ 170, 160, 140, 120 });
         p->interactKind = 0; p->interactPrompt[0] = 0; p->interactDoor = -1;
     } else if (p->interactKind == 3) {
         World_OpenDoor(di);
         Assets_PlaySfx(SFX_GATE, 0.9f);
-        FX_Message("铁闸缓缓升起——黑曜圣所就在前方！", (Color){ 255, 214, 130, 255 }, 3.6f);
+        FX_Message(Loc_Get("msg.gate_open"), (Color){ 255, 214, 130, 255 }, 3.6f);
         FX_SpawnDust((Vector3){ c.x, gy + 0.3f, c.z }, 14, (Color){ 170, 160, 150, 130 });
         Player_AddShake(0.45f);
         p->interactKind = 0; p->interactPrompt[0] = 0; p->interactDoor = -1;
     } else if (p->interactKind == 2) {
         Assets_PlaySfx(SFX_DRY_FIRE, 0.45f);
-        snprintf(p->interactPrompt, sizeof(p->interactPrompt), "铁闸纹丝不动——还缺 %d 枚圣印", 3 - p->sigils);
+        char missBuf[16];
+        int missing = g_rules.gateRequiresRelics - p->sigils;
+        snprintf(missBuf, sizeof(missBuf), "%d", missing > 0 ? missing : 0);
+        snprintf(p->interactPrompt, sizeof(p->interactPrompt), "%s",
+                 Loc_Fmt("msg.gate_locked", "missing", missBuf, "relic", g_rules.relicName, NULL));
     }
 }
 
@@ -726,7 +711,7 @@ static void UpdateWeapon(Player *p, float dt)
         p->reloadTimer -= dt;
         // Action timings: eject magazine / lift breech, insert a new charge, rack slide / pump. Keep the sound tied to the contact.
         float u = 1.0f - ClampF(p->reloadTimer / d->reloadTime, 0.0f, 1.0f);
-        if (p->weapon == 2) {
+        if (d->viewProfile == 2) {
             if (p->shellTimer <= 0.0f && u >= 0.27f && u < 0.84f) {
                 p->shellTimer = 0.088f;
                 Assets_PlaySfxPitch(SFX_RELOAD, 0.18f, 1.15f + u * 0.16f);
@@ -734,7 +719,7 @@ static void UpdateWeapon(Player *p, float dt)
             p->shellTimer -= dt;
         } else if (p->shellTimer <= 0.0f && u >= 0.46f) {
             p->shellTimer = 10.0f;
-            Assets_PlaySfxPitch(SFX_RELOAD, 0.32f, p->weapon == 1 ? 0.87f : 1.07f);
+            Assets_PlaySfxPitch(SFX_RELOAD, 0.32f, d->viewProfile == 1 ? 0.87f : 1.07f);
         }
         if (p->reloadTimer <= 0.0f) {
             p->reloading = false;
@@ -745,10 +730,10 @@ static void UpdateWeapon(Player *p, float dt)
                 p->mag[p->weapon] += take;
                 p->reserve[p->weapon] -= take;
             }
-            p->pumpTimer = p->weapon == 1 ? 0.22f : 0.0f;
+            p->pumpTimer = d->viewProfile == 1 ? 0.22f : 0.0f;
         }
     }
-    if (p->weapon == 1 && p->shot.recoil > 0.025f) {
+    if (d->viewProfile == 1 && p->shot.recoil > 0.025f) {
         static bool s_pumpChambered = false;
         if (p->pumpTimer > 0.0f) {
             if (p->pumpTimer > 0.16f) Assets_PlaySfxPitch(SFX_SHELL, 0.25f, 0.74f);
@@ -967,14 +952,14 @@ void Player_Update(float dt)
     /* ---- weapon selection ---- */
     // Selection is decoupled from the raise/lower animation: the latest valid
     // request always wins, and pressing the current slot cancels a holster.
-    static const int slotKeys[3] = { KEY_ONE, KEY_TWO, KEY_THREE };
-    static const int padSlots[3] = { KEY_KP_1, KEY_KP_2, KEY_KP_3 };
-    for (int i = 0; i < 3; i++) if (IsKeyPressed(slotKeys[i]) || IsKeyPressed(padSlots[i])) Player_RequestWeapon(i);
+    static const int slotKeys[MAX_WEAPONS] = { KEY_ONE, KEY_TWO, KEY_THREE, KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT };
+    static const int padSlots[MAX_WEAPONS] = { KEY_KP_1, KEY_KP_2, KEY_KP_3, KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7, KEY_KP_8 };
+    for (int i = 0; i < g_weaponCount && i < MAX_WEAPONS; i++) if (IsKeyPressed(slotKeys[i]) || IsKeyPressed(padSlots[i])) Player_RequestWeapon(i);
     int wheel = (int)GetMouseWheelMove();
     if (wheel != 0) {
         int base = p->holstering ? p->switchTarget : p->weapon;
-        for (int n = 1; n <= 3; n++) {
-            int slot = (base + (wheel > 0 ? n : 3 - n)) % 3;
+        for (int n = 1; n <= g_weaponCount; n++) {
+            int slot = (base + (wheel > 0 ? n : g_weaponCount - n)) % g_weaponCount;
             if (p->owned[slot] || g_dev.unlockedWeapons[slot]) { Player_RequestWeapon(slot); break; }
         }
     }
@@ -1001,7 +986,7 @@ void Player_Update(float dt)
             Assets_PlaySfx(SFX_DRY_FIRE, 0.5f);
             if (s_emptyMsgTimer <= 0.0f) {
                 s_emptyMsgTimer = 2.5f;
-                FX_Message("弹药耗尽！", (Color){ 230, 150, 90, 255 }, 1.6f);
+                FX_Message(Loc_Get("msg.no_ammo"), (Color){ 230, 150, 90, 255 }, 1.6f);
             }
         }
     }
@@ -1072,13 +1057,7 @@ Camera3D Player_GetCamera(void)
  *   kFlashSize            各武器枪口火光贴图的绘制边长。
  * 注：贴图本身来自 Freedoom（见 weapon/README.md），这里只做坐标适配。
  */
-static const float kAnchorX[3] = { 892.0f, 648.0f, 892.0f };
-static const float kAnchorY[3] = { 820.0f, 826.0f, 800.0f };
-static const float kMuzzleIdleX[3] = { -30.0f, 0.0f, 0.0f };
-static const float kMuzzleIdleY[3] = { -324.0f, -346.0f, -300.0f };
-static const float kMuzzleFireX[3] = { 0.0f, 0.0f, 0.0f };
-static const float kMuzzleFireY[3] = { -384.0f, -356.0f, -300.0f };
-static const float kFlashSize[3] = { 170.0f, 330.0f, 100.0f };
+/* 各武器的锚点 / 枪口偏移 / 火光尺寸全部在 resources/defs/weapons.json 里逐把配置。 */
 
 /* DrawViewFrame —— 以底边中心 (px,py) 为锚点绘制一张武器帧（可旋转 / 染色），点采样保持像素锐利 */
 static void DrawViewFrame(Texture2D tex, float px, float py, float rotDeg, Color tint)
@@ -1114,19 +1093,20 @@ void Player_DrawViewModel(void)
     int w = p->weapon;
     bool raised = !p->holstering && p->equipPhase >= 0.985f && !p->reloading;
     bool firing = raised && p->muzzleTimer > 0.0f;
-    if (w < 0 || w > 2) w = 0;
+    if (w < 0 || w >= g_weaponCount) w = 0;
+    const WeaponDef *wd = &g_weaponDefs[w];
 
-    Texture2D tex = g_texView[w];
-    float mdx = kMuzzleIdleX[w], mdy = kMuzzleIdleY[w];
+    Texture2D tex = wd->texIdle;
+    float mdx = wd->muzzleIdleX, mdy = wd->muzzleIdleY;
     if (firing) {
-        if (w == 2) {
-            tex = p->smgCycle ? g_texViewB[2] : g_texViewFire[2];
-            mdx = kMuzzleFireX[2];
-            mdy = p->smgCycle ? -270.0f : -294.0f;
-        } else {
-            tex = g_texViewFire[w];
-            mdx = kMuzzleFireX[w];
-            mdy = kMuzzleFireY[w];
+        if (wd->hasFireB) {
+            tex = p->smgCycle ? wd->texFireB : wd->texFire;
+            mdx = p->smgCycle ? wd->muzzleFireBX : wd->muzzleFireX;
+            mdy = p->smgCycle ? wd->muzzleFireBY : wd->muzzleFireY;
+        } else if (wd->texFire.id > 0) {
+            tex = wd->texFire;
+            mdx = wd->muzzleFireX;
+            mdy = wd->muzzleFireY;
         }
     }
 
@@ -1144,9 +1124,9 @@ void Player_DrawViewModel(void)
     float kick = p->viewKick;
     float side = p->shot.hitSide >= 0.0f ? 1.0f : -1.0f;
     if (p->muzzleSide != 0.0f) side = p->muzzleSide;
-    float kickX = (w == 1 ? -18.0f : (w == 0 ? 9.0f : 3.0f)) * kick * side;
-    float kickY = (w == 1 ? 46.0f : (w == 0 ? 30.0f : 9.0f)) * kick;
-    float roll = (w == 1 ? 5.4f : (w == 0 ? 4.6f : 1.0f)) * kick * side;
+    float kickX = wd->kickX * kick * side;
+    float kickY = wd->kickY * kick;
+    float roll = wd->roll * kick * side;
     roll += -8.5f * p->sprintBlend;
 
     float drop = 0.0f, extraRoll = 0.0f, extraX = 0.0f;
@@ -1159,19 +1139,19 @@ void Player_DrawViewModel(void)
     } else if (p->equipPhase < 1.0f) {
         float e = 1.0f - p->equipPhase;
         drop += 172.0f * e * e;
-        extraRoll += (w == 0 ? -5.0f : 6.0f) * e;
+        extraRoll += wd->equipRoll * e;
         extraX += 18.0f * e;
     } else if (p->reloading) {
-        float u = 1.0f - ClampF(p->reloadTimer / g_weaponDefs[w].reloadTime, 0.0f, 1.0f);
+        float u = 1.0f - ClampF(p->reloadTimer / wd->reloadTime, 0.0f, 1.0f);
         float lift = sinf(ClampF(u, 0.0f, 1.0f) * PI_F);
         float sm = lift * lift * (3.0f - 2.0f * lift);
-        drop += sm * (w == 2 ? 132.0f : 108.0f);
-        if (w == 0) {
+        drop += sm * wd->reloadDrop;
+        if (wd->viewProfile == 0) {
             float th = sinf(ClampF((u - 0.18f) / 0.62f, 0.0f, 1.0f) * PI_F);
             extraX -= th * 34.0f;
             extraRoll -= 9.0f * sm + 2.2f * sinf(u * 40.0f) * th;
             drop += 8.0f * sinf(u * 36.0f) * th;
-        } else if (w == 1) {
+        } else if (wd->viewProfile == 1) {
             float load = sinf(ClampF((u - 0.20f) / 0.34f, 0.0f, 1.0f) * PI_F);
             float pump = sinf(ClampF((u - 0.66f) / 0.26f, 0.0f, 1.0f) * PI_F);
             extraX -= load * 20.0f;
@@ -1187,8 +1167,8 @@ void Player_DrawViewModel(void)
         drop += sinf(u * 6.0f) * 3.0f * sm;
     }
 
-    float px = kAnchorX[w] + swayX + kickX + extraX;
-    float py = kAnchorY[w] + swayY + kickY + drop;
+    float px = wd->anchorX + swayX + kickX + extraX;
+    float py = wd->anchorY + swayY + kickY + drop;
     float rot = roll + extraRoll;
 
     /* The muzzle light warms the metal for a couple of frames after a shot. */
@@ -1206,15 +1186,14 @@ void Player_DrawViewModel(void)
         float rad = rot * DEG2RAD, cs = cosf(rad), sn = sinf(rad);
         float mx = px + cs * mdx - sn * mdy;
         float my = py + sn * mdx + cs * mdy;
-        float mlen = w == 1 ? 0.125f : (w == 0 ? 0.085f : 0.065f);
-        float a = ClampF(p->muzzleTimer / mlen, 0.0f, 1.0f);
+        float a = ClampF(p->muzzleTimer / wd->muzzleTime, 0.0f, 1.0f);
         float pulse = 0.86f + 0.30f * (1.0f - a);
-        float fs = kFlashSize[w] * pulse;
+        float fs = wd->flashSize * pulse;
         BeginBlendMode(BLEND_ADDITIVE);
         Color c1 = { 255, (unsigned char)(222.0f + 18.0f * kick), (unsigned char)(162.0f + 42.0f * kick), (unsigned char)(235.0f * a) };
         DrawTexturePro(g_texMuzzle, (Rectangle){ 0, 0, 128, 128 }, (Rectangle){ mx, my, fs, fs },
                        (Vector2){ fs * 0.5f, fs * 0.5f }, side * 13.0f, c1);
-        if (w == 1) {
+        if (wd->viewProfile == 1) {
             float fs2 = fs * 0.72f;
             Color c2 = { 255, 240, 205, (unsigned char)(235.0f * a) };
             DrawTexturePro(g_texMuzzleStar, (Rectangle){ 0, 0, 128, 128 }, (Rectangle){ mx, my, fs2, fs2 },
@@ -1278,10 +1257,11 @@ void Player_DrawShotFeedback(void)
     if (alive && p->equipPhase > .8f && !p->holstering) {
         float openness = 1.0f - p->equipPhase;
         float sc = f->aimSpread;
-        float gap = (p->weapon == 1 ? 11.0f : (p->weapon == 2 ? 7.0f : 6.0f)) + sc * (p->weapon == 1 ? 19.0f : (p->weapon == 2 ? 11.0f : 6.0f));
-        Color c = p->weapon == 1 ? (Color){ 255, 236, 196, 240 } : (Color){ 242, 246, 236, 232 };
+        const WeaponDef *wd = &g_weaponDefs[p->weapon];
+        float gap = wd->reticleGap + sc * wd->reticleSpread;
+        Color c = wd->reticleColor;
         Color rim = { 5, 6, 16, 215 };
-        float arm = p->weapon == 1 ? 9.0f : (p->weapon == 2 ? 6.0f : 7.0f);
+        float arm = wd->reticleArm;
         float th = 2.2f;
         static const float kDirX[4] = { -1.0f, 1.0f, 0.0f, 0.0f };
         static const float kDirY[4] = { 0.0f, 0.0f, -1.0f, 1.0f };
@@ -1293,22 +1273,24 @@ void Player_DrawShotFeedback(void)
             DrawLineEx(a, b, th, c);
         }
         /* Centre pip keeps the aim point readable for the wide shotgun spread. */
-        DrawCircle((int)cx, (int)cy, p->weapon == 1 ? 2.7f : 2.5f, rim);
-        DrawCircle((int)cx, (int)cy, p->weapon == 1 ? 1.7f : 1.5f, c);
+        DrawCircle((int)cx, (int)cy, 2.5f, rim);
+        DrawCircle((int)cx, (int)cy, 1.5f, c);
         if (p->reloading || openness > 0.0f) DrawRectangle((int)cx - 3, (int)cy + 25, 6, 16, (Color){ 188, 164, 112, 135 });
     }
     if (p->headshotLock > 0.0f && f->comboTime > 0.0f && (p->shot.hit || f->damagePop > .018f)) {
         float a = ClampF(p->headshotLock / .22f, 0.0f, 1.04f);
         Font font = Game_GetUiFont(0, 48);
-        Vector2 hs = MeasureTextEx(font, "爆头", 24.0f, 2.5f);
+        const char *hsText = Loc_Get("feedback.headshot");
+        Vector2 hs = MeasureTextEx(font, hsText, 24.0f, 2.5f);
         float hx = cx - hs.x * .5f, hy = cy - 122.0f - (1.0f - a) * 6.0f;
-        DrawTextEx(font, "爆头", (Vector2){ hx + 1.7f, hy + 1.3f }, 24.0f, 2.5f, (Color){ 23, 14, 12, (unsigned char)(a * 225.0f) });
-        DrawTextEx(font, "爆头", (Vector2){ hx, hy }, 24.0f, 2.5f, (Color){ 255, 214, 138, (unsigned char)(a * 255.0f) });
+        DrawTextEx(font, hsText, (Vector2){ hx + 1.7f, hy + 1.3f }, 24.0f, 2.5f, (Color){ 23, 14, 12, (unsigned char)(a * 225.0f) });
+        DrawTextEx(font, hsText, (Vector2){ hx, hy }, 24.0f, 2.5f, (Color){ 255, 214, 138, (unsigned char)(a * 255.0f) });
         DrawRectangle((int)(cx - 10), (int)(hy + 32), (int)Clamp(a * 14.0f, 0.0f, 20.0f), 2, (Color){ 242, 186, 106, (unsigned char)(215.0f * a) });
     }
     if (f->combo > 1 && f->comboTime > 0.0f) {
-        char buf[48];
-        snprintf(buf, sizeof(buf), "%d 连击", f->combo);
+        char nbuf[16];
+        snprintf(nbuf, sizeof(nbuf), "%d", f->combo);
+        const char *buf = Loc_Fmt("feedback.combo", "n", nbuf, NULL);
         float a = ClampF(f->comboTime / .35f, 0.0f, 1.0f);
         float pop = ClampF(f->damagePop, 0.0f, 1.0f);
         Font font = Game_GetUiFont(0, 38);
@@ -1320,7 +1302,7 @@ void Player_DrawShotFeedback(void)
     int w = p->weapon;
     if (alive && (f->killed || f->head) && p->hitAge < .34f) {
         Font tag = Game_GetUiFont(0, 52);
-        const char *text = f->killed ? (f->head ? "爆头击杀" : "击杀") : "爆头";
+        const char *text = f->killed ? (f->head ? Loc_Get("feedback.headshot_kill") : Loc_Get("feedback.kill")) : Loc_Get("feedback.headshot");
         float pop = ClampF(1.0f - p->hitAge / .34f, 0.0f, 1.0f);
         float x = cx - 55.0f * (w == 1 ? -1.0f : 1.0f), y = cy + 31.0f + p->hitAge * 15.0f;
         float sz = 24.0f;

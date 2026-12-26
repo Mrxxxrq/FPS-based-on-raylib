@@ -1,7 +1,8 @@
 #version 330
 
 // Prop fragment stage: triplanar UV for boxes (shared unit cube) / mesh UV for
-// cylinders (barrel), normal map, dynamic point lighting, fog. Mirrors world.fs.
+// cylinders (barrel), normal map, dynamic point lights, soft directional key
+// light, hemisphere ambient, fog. Mirrors world.fs.
 
 #define MAX_LIGHTS 64
 
@@ -19,6 +20,8 @@ uniform float fogEnd;
 uniform float fogDensity;
 uniform vec3 ambientSky;
 uniform vec3 ambientGround;
+uniform vec3 keyDir;
+uniform vec3 keyColor;
 uniform vec3 cameraPos;
 uniform float exposure;
 uniform int lightCount;
@@ -79,6 +82,15 @@ void main()
     vec3 ambient = mix(ambientGround, ambientSky, 0.5 + 0.5 * N.y);
     vec3 color = diffuseAlbedo * ambient;
 
+    // soft directional key light ("moon through a skylight") for form on back faces
+    {
+        vec3 K = normalize(keyDir);
+        float kndl = max(dot(N, K), 0.0);
+        color += diffuseAlbedo * keyColor * kndl;
+        vec3 Kh = normalize(K + V);
+        color += F0 * keyColor * pow(max(dot(N, Kh), 0.0), shininess) * specStrength * kndl * 0.8;
+    }
+
     for (int i = 0; i < lightCount; i++)
     {
         vec3 Lvec = lightPosRadius[i].xyz - fragWorldPos;
@@ -90,7 +102,7 @@ void main()
         float win = clamp(1.0 - dist / radius, 0.0, 1.0);
         float att = win * win;
         float ndl = max(dot(N, L), 0.0);
-        vec3 radiance = lightColor[i].rgb * (att * 4.0);
+        vec3 radiance = lightColor[i].rgb * (att * 3.6);
         color += diffuseAlbedo * radiance * ndl;
 
         vec3 H = normalize(L + V);

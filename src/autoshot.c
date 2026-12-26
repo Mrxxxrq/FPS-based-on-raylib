@@ -271,7 +271,7 @@ void AutoShot_Run(void)
         bool blockedOnRamp = World_BlockedAt3D(heightWalker.x, heightWalker.z, PLAYER_RADIUS, heightWalker.y + 0.36f, heightWalker.y + 1.8f);
         bool enemyOnPlateau = false;
         for (int i = 0; i < MAX_ENEMIES; i++) {
-            if (g_enemies[i].active && g_enemies[i].type == ENEMY_INQUISITOR) enemyOnPlateau = fabsf(g_enemies[i].pos.y - 2.8f) < 0.05f;
+            if (g_enemies[i].active && g_enemyDefs[g_enemies[i].type].boss) enemyOnPlateau = fabsf(g_enemies[i].pos.y - 2.8f) < 0.05f;
         }
         TraceLog(LOG_INFO, "HEIGHT TEST: hallY=%.2f rampPos=(%.2f,%.2f,%.2f) onRamp=%d rampFree=%d plateauY=%.2f plateauFound=%d bossOnPlateau=%d",
                  hallY, heightWalker.x, heightWalker.y, heightWalker.z, (int)onRamp, (int)!blockedOnRamp, plateauY, (int)plateauFound, (int)enemyOnPlateau);

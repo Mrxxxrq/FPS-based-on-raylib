@@ -1,0 +1,38 @@
+{
+  "enemies": [
+    {
+      "id": "guard", "nameCN": "守卫",
+      "hp": 48.0, "speed": 2.25, "scale": 1.0, "attackRange": 15.0, "sightRange": 15.5,
+      "damage": 7.0, "cooldown": 1.55, "aimTime": 0.42, "shotInterval": 0.30,
+      "burst": 2, "spreadDeg": 4.2, "alertVol": 0.62, "score": 100,
+      "sheet": "sprites/enemy_guard.png",
+      "boss": false, "tint": [1.0, 1.0, 1.0], "muzzleColor": [1.0, 0.886, 0.627],
+      "sounds": { "alert": "enemy_alert", "alertPitch": 0.0, "shotPitch": 0.0, "deathPitch": 0.0, "pain": true },
+      "stagger": { "normal": 0.24, "head": 0.34 },
+      "lootTable": "drops_guard"
+    },
+    {
+      "id": "elite", "nameCN": "精锐守卫",
+      "hp": 84.0, "speed": 2.65, "scale": 1.08, "attackRange": 19.0, "sightRange": 18.0,
+      "damage": 11.0, "cooldown": 1.30, "aimTime": 0.36, "shotInterval": 0.20,
+      "burst": 3, "spreadDeg": 3.2, "alertVol": 0.72, "score": 250,
+      "sheet": "sprites/enemy_elite.png",
+      "boss": false, "tint": [1.0, 1.0, 1.0], "muzzleColor": [1.0, 0.886, 0.627],
+      "sounds": { "alert": "enemy_alert", "alertPitch": 0.0, "shotPitch": 0.0, "deathPitch": 0.0, "pain": true },
+      "stagger": { "normal": 0.24, "head": 0.34 },
+      "lootTable": "drops_elite"
+    },
+    {
+      "id": "inquisitor", "nameCN": "审判官",
+      "hp": 380.0, "speed": 2.15, "scale": 1.72, "attackRange": 23.0, "sightRange": 22.0,
+      "damage": 15.0, "cooldown": 1.10, "aimTime": 0.48, "shotInterval": 0.15,
+      "burst": 5, "spreadDeg": 3.4, "alertVol": 0.95, "score": 1000,
+      "sheet": "sprites/enemy_elite.png",
+      "boss": true, "tint": [0.922, 0.882, 0.922], "muzzleColor": [1.0, 0.588, 0.353],
+      "sounds": { "alert": "inquisitor_alert", "alertPitch": 0.86, "shotPitch": 0.70, "deathPitch": 0.62, "pain": false },
+      "stagger": { "normal": 0.22, "head": 0.22 },
+      "deathMessageKey": "msg.boss_down", "deathMessageColor": [1.0, 0.839, 0.471],
+      "lootTable": "drops_inquisitor"
+    }
+  ]
+}

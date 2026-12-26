@@ -120,6 +120,7 @@ OBJECTS :=
 
 GENERATED += $(OBJDIR)/assets.o
 GENERATED += $(OBJDIR)/autoshot.o
+GENERATED += $(OBJDIR)/content.o
 GENERATED += $(OBJDIR)/dev.o
 GENERATED += $(OBJDIR)/enemy.o
 GENERATED += $(OBJDIR)/fx.o
@@ -136,6 +137,7 @@ GENERATED += $(OBJDIR)/render.o
 GENERATED += $(OBJDIR)/world.o
 OBJECTS += $(OBJDIR)/assets.o
 OBJECTS += $(OBJDIR)/autoshot.o
+OBJECTS += $(OBJDIR)/content.o
 OBJECTS += $(OBJDIR)/dev.o
 OBJECTS += $(OBJDIR)/enemy.o
 OBJECTS += $(OBJDIR)/fx.o
@@ -217,6 +219,9 @@ $(OBJDIR)/assets.o: src/assets.c
 	@echo "$(notdir $<)"
 	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
 $(OBJDIR)/autoshot.o: src/autoshot.c
+	@echo "$(notdir $<)"
+	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
+$(OBJDIR)/content.o: src/content.c
 	@echo "$(notdir $<)"
 	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
 $(OBJDIR)/dev.o: src/dev.c

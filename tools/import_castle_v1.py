@@ -418,9 +418,8 @@ for m in re.finditer(r"AddBrazier\(([^)]*)\);", geom):
         "radius": f(radius), "intensity": f(intensity), "scale": f(scale), "flicker": 0.18,
     })
     props.append({
-        "kind": "block", "pos": r3((x, base_y - 0.05, z)),
-        "size": r3((0.84 * scale, 0.96 * scale, 0.84 * scale)), "material": "floor_step",
-        "solid": False, "round": True, "tint": rgb(178, 172, 168), "group": "brazier_base",
+        "type": "brazier_base", "pos": r3((x, base_y - 0.05, z)),
+        "size": r3((0.84 * scale, 0.96 * scale, 0.84 * scale)),
     })
 
 # --- extra fill lights (stained-glass moonlight, portal glow) ---------------
@@ -445,15 +444,7 @@ for m in re.finditer(r"AddExtraLight\(([^;]*)\);", geom):
         "radius": f(radius), "intensity": f(intensity), "flicker": 0.0,
     })
 
-# --- props: pillars, crates, barrels, pews, static blocks -------------------
-TEX_TO_MATERIAL = {
-    "TEX_FLOOR_STEP": "floor_step",
-    "TEX_FLOOR_WOOD_DARK": "floor_wood_dark",
-    "TEX_WALL_DARK": "wall_dark",
-    "TEX_WALL_CURSED": "wall_cursed",
-}
-
-
+# --- props: level instances only reference an archetype in defs/props.json ---------
 def prop_y(y: float, z_world: float) -> float:
     return y + lift_for_z(z_world)
 
@@ -462,42 +453,33 @@ for m in re.finditer(r"\b(AddPillar|AddCrate|AddBarrel|AddBench|AddProp)\(([^)]*
     fn, raw = m.group(1), m.group(2)
     a = [s.strip() for s in raw.split(",")]
     if fn == "AddPillar":
-        cx, cz, size, tex, tint = num(a[0]), num(a[1]), num(a[2]), a[3], a[4]
+        cx, cz = num(a[0]), num(a[1])
         x, z = cx * CELL, cz * CELL
-        y0 = prop_y(0.0, z)
-        top = 6.95 if z > 20 else 6.15      # reach just below the local ceiling
-        props.append({
-            "kind": "block", "pos": r3((x, y0, z)), "size": r3((size, top, size)),
-            "material": TEX_TO_MATERIAL[tex], "solid": True, "round": False,
-            "tint": parse_tint(tint), "group": "pillar",
-        })
+        props.append({"type": "pillar_hall" if z > 20 else "pillar_shrine", "pos": r3((x, prop_y(0.0, z), z))})
     elif fn == "AddCrate":
         cx, cz, y, size = num(a[0]), num(a[1]), num(a[2]), num(a[3])
         x, z = cx * CELL, cz * CELL
-        props.append({
-            "kind": "crate", "pos": r3((x, prop_y(y, z), z)), "size": r3((size, size, size)),
-        })
+        props.append({"type": "crate", "pos": r3((x, prop_y(y, z), z)), "size": r3((size, size, size))})
     elif fn == "AddBarrel":
         cx, cz, d, h = num(a[0]), num(a[1]), num(a[2]), num(a[3])
         x, z = cx * CELL, cz * CELL
-        props.append({"kind": "barrel", "pos": r3((x, prop_y(0.0, z), z)), "size": r3((d, h, d))})
+        props.append({"type": "barrel", "pos": r3((x, prop_y(0.0, z), z)), "size": r3((d, h, d))})
     elif fn == "AddBench":
         cx, cz, sx, sy, sz = map(num, a[:5])
-        tint = a[5]
         x, z = cx * CELL, cz * CELL
-        props.append({
-            "kind": "bench", "pos": r3((x, prop_y(0.0, z), z)), "size": r3((sx, sy, sz)),
-            "material": "floor_wood_dark", "tint": parse_tint(tint),
-        })
+        props.append({"type": "bench", "pos": r3((x, prop_y(0.0, z), z)), "size": r3((sx, sy, sz))})
     elif fn == "AddProp":
         cx, cz, y, sx, sy, sz = map(num, a[:6])
-        tex, tint = a[6], a[8]
         x, z = cx * CELL, cz * CELL
-        props.append({
-            "kind": "block", "pos": r3((x, prop_y(y, z), z)), "size": r3((sx, sy, sz)),
-            "material": TEX_TO_MATERIAL[tex], "solid": True, "round": False,
-            "tint": parse_tint(tint), "group": "fixture",
-        })
+        if abs(sx - 1.0) < 1e-4 and abs(sy - 0.9) < 1e-4:
+            typ = "plinth_small"
+        elif abs(sx - 3.0) < 1e-4:
+            typ = "altar_chapel"
+        elif abs(sx - 2.2) < 1e-4:
+            typ = "gunsmith_bench"
+        else:
+            raise ValueError("unmapped AddProp fixture: " + raw)
+        props.append({"type": typ, "pos": r3((x, prop_y(y, z), z)), "size": r3((sx, sy, sz))})
 
 # --- pickups ---------------------------------------------------------------
 PICKUP_MAP = {
@@ -543,8 +525,10 @@ landmarks = [
 ]
 
 atmosphere = {
-    "ambientSky": [0.13, 0.15, 0.225],
-    "ambientGround": [0.065, 0.055, 0.075],
+    "ambientSky": [0.19, 0.21, 0.30],
+    "ambientGround": [0.09, 0.08, 0.10],
+    "keyDir": [-0.30, 0.85, 0.42],
+    "keyColor": [0.22, 0.25, 0.34],
     "fogColor": [0.034, 0.041, 0.082],
     "fogStart": 10.0, "fogEnd": 58.0, "fogDensity": 0.86, "exposure": 2.3,
 }

@@ -1,0 +1,58 @@
+{
+  "pickups": [
+    {
+      "id": "health_s", "name": "绷带", "effect": "health", "amount": 15.0,
+      "texture": "sprites/pickup_health.png", "size": 0.58, "radius": 1.15,
+      "bobAmp": 0.06, "bobSpeed": 2.3, "tint": [1.0, 1.0, 1.0],
+      "message": "pickup.health", "sound": "pickup_health", "volume": 0.70, "color": [0.588, 0.910, 0.588]
+    },
+    {
+      "id": "health_l", "name": "治疗药剂", "effect": "health", "amount": 40.0,
+      "texture": "sprites/pickup_health.png", "size": 0.68, "radius": 1.15,
+      "bobAmp": 0.06, "bobSpeed": 2.3, "tint": [1.0, 0.941, 0.894],
+      "message": "pickup.health", "sound": "pickup_health", "volume": 0.80, "color": [0.588, 0.910, 0.588]
+    },
+    {
+      "id": "armor", "name": "锁子甲", "effect": "armor", "amount": 30.0,
+      "texture": "sprites/pickup_armor.png", "size": 0.64, "radius": 1.15,
+      "bobAmp": 0.06, "bobSpeed": 2.3, "tint": [1.0, 1.0, 1.0],
+      "message": "pickup.armor", "sound": "pickup_armor", "volume": 0.75, "color": [0.588, 0.769, 0.941]
+    },
+    {
+      "id": "ammo_bullets", "name": "手枪弹药", "effect": "ammo", "weapon": "pistol", "amount": 18.0,
+      "texture": "sprites/pickup_ammo_bullets.png", "size": 0.58, "radius": 1.15,
+      "bobAmp": 0.06, "bobSpeed": 2.3, "tint": [1.0, 1.0, 1.0],
+      "message": "pickup.ammo", "sound": "pickup_ammo", "volume": 0.70, "color": [0.941, 0.871, 0.667]
+    },
+    {
+      "id": "ammo_shells", "name": "霰弹", "effect": "ammo", "weapon": "shotgun", "amount": 8.0,
+      "texture": "sprites/pickup_ammo_shells.png", "size": 0.58, "radius": 1.15,
+      "bobAmp": 0.06, "bobSpeed": 2.3, "tint": [1.0, 1.0, 1.0],
+      "message": "pickup.ammo", "sound": "pickup_ammo", "volume": 0.70, "color": [0.941, 0.871, 0.667]
+    },
+    {
+      "id": "ammo_smg", "name": "冲锋枪弹药", "effect": "ammo", "weapon": "smg", "amount": 40.0,
+      "texture": "sprites/pickup_ammo_smg.png", "size": 0.58, "radius": 1.15,
+      "bobAmp": 0.06, "bobSpeed": 2.3, "tint": [1.0, 1.0, 1.0],
+      "message": "pickup.ammo", "sound": "pickup_ammo", "volume": 0.70, "color": [0.941, 0.871, 0.667]
+    },
+    {
+      "id": "weapon_shotgun", "name": "霰弹枪", "effect": "weapon", "weapon": "shotgun", "reserveMin": 16,
+      "texture": "sprites/pickup_shotgun.png", "size": 0.92, "radius": 1.15,
+      "bobAmp": 0.06, "bobSpeed": 2.3, "tint": [1.0, 1.0, 1.0],
+      "message": "pickup.weapon", "sound": "pickup_ammo", "volume": 0.85, "color": [1.0, 0.839, 0.510]
+    },
+    {
+      "id": "weapon_smg", "name": "冲锋枪", "effect": "weapon", "weapon": "smg", "reserveMin": 64,
+      "texture": "sprites/pickup_smg.png", "size": 0.92, "radius": 1.15,
+      "bobAmp": 0.06, "bobSpeed": 2.3, "tint": [1.0, 1.0, 1.0],
+      "message": "pickup.weapon", "sound": "pickup_ammo", "volume": 0.85, "color": [1.0, 0.839, 0.510]
+    },
+    {
+      "id": "sigil", "name": "黑曜圣印", "effect": "sigil",
+      "texture": "sprites/pickup_sigil.png", "size": 0.86, "radius": 1.45,
+      "bobAmp": 0.14, "bobSpeed": 2.0, "pulse": true, "tint": [1.0, 1.0, 1.0],
+      "message": "pickup.relic", "sound": "pickup_sigil", "volume": 0.85, "color": [0.745, 0.627, 1.0]
+    }
+  ]
+}

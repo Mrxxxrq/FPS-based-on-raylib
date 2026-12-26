@@ -3,7 +3,7 @@
  *  黑曜堡 · OBSIDIAN KEEP —— 敌人 AI 与精灵动画（src/enemy.c）
  * =============================================================================
  *
- *  敌人三类（EnemyType → s_defs[] 属性表）：
+ *  敌人三类（EnemyType → g_enemyDefs[] 属性表）：
  *    ENEMY_GUARD      守卫        48 HP，速度 2.25，2 连发，得分 100
  *    ENEMY_ELITE      精锐守卫    84 HP，速度 2.65，3 连发，得分 250
  *    ENEMY_INQUISITOR 审判官(BOSS) 380 HP，体型 1.72×，5 连发，得分 1000
@@ -53,39 +53,6 @@
 
 Enemy g_enemies[MAX_ENEMIES];
 int g_enemyCount = 0;
-
-typedef struct EnemyDef {
-    const char *nameCN;
-    float hp;
-    float speed;
-    float scale;
-    float attackRange;
-    float sightRange;
-    float damage;
-    float cooldown;        /* pause between bursts */
-    float aimTime;         /* time spent aiming before the first shot */
-    float shotInterval;    /* time between shots inside a burst */
-    int burst;
-    float spreadDeg;
-    float alertVol;
-    int score;
-} EnemyDef;
-
-/*
- * s_defs —— 三种敌人的属性表（下标 = EnemyType）：
- *   nameCN 中文名；hp 生命；speed 移速(m/s)；scale 体型倍率（同时放大半径/身高/伤害范围）；
- *   attackRange 开火距离；sightRange 待机发现距离；damage 单发伤害；
- *   cooldown 两轮点射间冷却；aimTime 第一发前瞄准时间；shotInterval 点射内间隔；
- *   burst 点射发数；spreadDeg 散布(度)；alertVol 警觉/开火音量基准；score 击杀得分。
- */
-static const EnemyDef s_defs[3] = {
-    /* ENEMY_GUARD */
-    { "守卫", 48.0f, 2.25f, 1.00f, 15.0f, 15.5f, 7.0f, 1.55f, 0.42f, 0.30f, 2, 4.2f, 0.62f, 100 },
-    /* ENEMY_ELITE */
-    { "精锐守卫", 84.0f, 2.65f, 1.08f, 19.0f, 18.0f, 11.0f, 1.30f, 0.36f, 0.20f, 3, 3.2f, 0.72f, 250 },
-    /* ENEMY_INQUISITOR (boss) */
-    { "审判官", 380.0f, 2.15f, 1.72f, 23.0f, 22.0f, 15.0f, 1.10f, 0.48f, 0.15f, 5, 3.4f, 0.95f, 1000 }
-};
 
 /* RandF —— [a,b) 随机浮点（本文件内部工具） */
 static float RandF(float a, float b)
@@ -138,7 +105,7 @@ void Enemy_ResetAll(void)
 
 /*
  * Enemy_Spawn —— 在脚底世界坐标 pos 生成一名敌人，初始朝向 yawDeg（度）。
- * 从 g_enemies[] 找第一个 active == false 的槽位；按 s_defs[type] 填入属性，
+ * 从 g_enemies[] 找第一个 active == false 的槽位；按 g_enemyDefs[type] 填入属性，
  * 半径 = 0.36*scale，身高 = 1.86*scale；随机化冷却、待机摆动相位与动画相位。
  * 位置高度会吸附到脚下可行走面（圣所高台上的敌人因此自动位于 +2.8 m）。
  * 返回：false = 类型非法或敌人池已满（MAX_ENEMIES 40）。
@@ -146,13 +113,13 @@ void Enemy_ResetAll(void)
  */
 bool Enemy_Spawn(EnemyType type, Vector3 pos, float yawDeg)
 {
-    if (type < 0 || type > ENEMY_INQUISITOR) return false;
+    if (type < 0 || type >= g_enemyTypeCount) return false;
     Enemy *e = NULL;
     for (int i = 0; i < MAX_ENEMIES; i++) {
         if (!g_enemies[i].active) { e = &g_enemies[i]; break; }
     }
     if (!e) return false;
-    const EnemyDef *def = &s_defs[type];
+    const EnemyDef *def = &g_enemyDefs[type];
     memset(e, 0, sizeof(*e));
     e->active = true;
     e->type = type;
@@ -192,15 +159,16 @@ Enemy *Enemy_GetBoss(void)
 {
     for (int i = 0; i < MAX_ENEMIES; i++) {
         Enemy *e = &g_enemies[i];
-        if (e->active && e->type == ENEMY_INQUISITOR && e->state != EST_DEAD && e->state != EST_DYING) return e;
+        if (e->active && g_enemyDefs[e->type].boss && e->state != EST_DEAD && e->state != EST_DYING) return e;
     }
     return NULL;
 }
 
-/* Enemy_GetTexture —— 按类型取精灵图集：守卫用 g_texEnemyGuard，其余用 g_texEnemyElite */
+/* Enemy_GetTexture —— 取该敌人原型（enemies.json → sheet）的 8×7 精灵图集。 */
 Texture2D Enemy_GetTexture(EnemyType type)
 {
-    return (type == ENEMY_GUARD) ? g_texEnemyGuard : g_texEnemyElite;
+    if (type < 0 || type >= g_enemyTypeCount) return g_enemyDefs[0].tex;
+    return g_enemyDefs[type].tex;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -366,12 +334,11 @@ static void PlayAlertSound(Enemy *e, float dist)
 {
     if (s_alertCooldown > 0.0f) return;
     s_alertCooldown = 0.16f;
-    const EnemyDef *def = &s_defs[e->type];
+    const EnemyDef *def = &g_enemyDefs[e->type];
     float vol = ClampF(1.0f - dist / 30.0f, 0.10f, 0.80f) * def->alertVol + 0.08f;
     if (vol > 0.85f) vol = 0.85f;
-    SfxId id = (e->type == ENEMY_INQUISITOR) ? SFX_INQ_ALERT : SFX_ENEMY_ALERT;
-    float pitch = (e->type == ENEMY_INQUISITOR) ? 0.86f : RandF(0.92f, 1.08f);
-    Assets_PlaySfxPitch(id, vol, pitch);
+    float pitch = (def->alertPitch > 0.0f) ? def->alertPitch : RandF(0.92f, 1.08f);
+    Assets_PlaySfxPitch(def->alertSfx, vol, pitch);
     e->didAlertSound = true;
 }
 
@@ -452,7 +419,7 @@ static void EnemyFireShot(Enemy *e, const EnemyDef *def, Vector3 eye, Vector3 pc
     }
     e->muzzleTimer = 0.09f;
     float vol = ClampF(1.0f - dist / 36.0f, 0.10f, 0.78f) * def->alertVol + 0.10f;
-    float pitchS = (e->type == ENEMY_INQUISITOR) ? 0.70f : RandF(0.92f, 1.06f);
+    float pitchS = (def->shotPitch > 0.0f) ? def->shotPitch : RandF(0.92f, 1.06f);
     Assets_PlaySfxPitch(SFX_ENEMY_SHOT, vol, pitchS);
 }
 
@@ -474,7 +441,7 @@ void Enemy_TakeDamage(Enemy *e, float dmg, bool head, Vector3 dir)
 {
     if (!e || !e->active) return;
     if (e->state == EST_DEAD || e->state == EST_DYING) return;
-    const EnemyDef *def = &s_defs[e->type];
+    const EnemyDef *def = &g_enemyDefs[e->type];
     e->hp -= dmg;
     e->hurtFlash = 0.14f;
 
@@ -494,12 +461,12 @@ void Enemy_TakeDamage(Enemy *e, float dmg, bool head, Vector3 dir)
         g_game.score += def->score;
         float d = Vector3Distance(e->pos, g_player.pos);
         float vol = ClampF(1.05f - d / 38.0f, 0.18f, 0.85f);
-        float pitch = (e->type == ENEMY_INQUISITOR) ? 0.62f : RandF(0.88f, 1.04f);
+        float pitch = (def->deathPitch > 0.0f) ? def->deathPitch : RandF(0.88f, 1.04f);
         Assets_PlaySfxPitch(SFX_ENEMY_DEATH, vol, pitch);
         FX_SpawnBlood((Vector3){ e->pos.x, e->pos.y + e->height * 0.55f, e->pos.z }, dir, 10);
         Pickup_DropLoot(e->pos, e->type);
-        if (e->type == ENEMY_INQUISITOR) {
-            FX_Message("审判官倒下了！", (Color){ 255, 214, 120, 255 }, 3.6f);
+        if (def->deathMessageKey[0]) {
+            FX_Message(Loc_Get(def->deathMessageKey), (Color){ (unsigned char)(def->deathMessageColor[0] * 255.0f), (unsigned char)(def->deathMessageColor[1] * 255.0f), (unsigned char)(def->deathMessageColor[2] * 255.0f), 255 }, 3.6f);
         }
         return;
     }
@@ -512,8 +479,8 @@ void Enemy_TakeDamage(Enemy *e, float dmg, bool head, Vector3 dir)
         e->burstLeft = 0;
         float d = Vector3Distance(e->pos, g_player.pos);
         float vol = ClampF(0.85f - d / 30.0f, 0.08f, 0.5f);
-        if (e->type != ENEMY_INQUISITOR) Assets_PlaySfxPitch(SFX_ENEMY_PAIN, vol, RandF(0.9f, 1.08f));
-        if (e->type == ENEMY_INQUISITOR) e->stateTimer = 0.22f;
+        if (def->painSound) Assets_PlaySfxPitch(SFX_ENEMY_PAIN, vol, RandF(0.9f, 1.08f));
+        e->stateTimer = head ? def->staggerHead : def->staggerNormal;
     }
 }
 
@@ -561,7 +528,7 @@ void Enemy_UpdateAll(float dt)
     for (int i = 0; i < MAX_ENEMIES; i++) {
         Enemy *e = &g_enemies[i];
         if (!e->active) continue;
-        const EnemyDef *def = &s_defs[e->type];
+        const EnemyDef *def = &g_enemyDefs[e->type];
 
         e->animTime += dt;
         if (e->hurtFlash > 0.0f) e->hurtFlash -= dt;

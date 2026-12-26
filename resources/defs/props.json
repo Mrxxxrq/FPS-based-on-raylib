@@ -1,0 +1,40 @@
+{
+  "props": {
+    "crate": {
+      "shape": "box", "material": "crate", "size": [1.0, 1.0, 1.0], "tint": [0.925, 0.894, 0.847],
+      "solid": true, "hp": 40.0, "damageClass": "wood", "lootTable": "crate"
+    },
+    "barrel": {
+      "shape": "cylinder", "material": "barrel", "size": [0.72, 0.95, 0.72], "tint": [0.886, 0.886, 0.910],
+      "solid": true, "hp": 32.0, "damageClass": "metal", "lootTable": "barrel"
+    },
+    "bench": {
+      "shape": "box", "material": "floor_wood_dark", "size": [0.62, 0.72, 2.1], "tint": [0.839, 0.769, 0.675],
+      "solid": true, "hp": 70.0, "damageClass": "wood", "lootTable": "bench"
+    },
+    "brazier_base": {
+      "shape": "cylinder", "material": "floor_step", "size": [0.941, 1.075, 0.941], "tint": [0.698, 0.675, 0.659],
+      "solid": false, "hp": 0.0, "damageClass": "stone"
+    },
+    "pillar_hall": {
+      "shape": "box", "material": "wall_stone_rough", "size": [0.95, 6.95, 0.95], "tint": [0.808, 0.784, 0.761],
+      "solid": true, "hp": 0.0, "damageClass": "stone"
+    },
+    "pillar_shrine": {
+      "shape": "box", "material": "wall_cursed", "size": [0.9, 6.15, 0.9], "tint": [0.659, 0.635, 0.745],
+      "solid": true, "hp": 0.0, "damageClass": "stone"
+    },
+    "plinth_small": {
+      "shape": "box", "material": "floor_step", "size": [1.0, 0.9, 1.0], "tint": [0.808, 0.784, 0.761],
+      "solid": true, "hp": 0.0, "damageClass": "stone"
+    },
+    "altar_chapel": {
+      "shape": "box", "material": "floor_step", "size": [3.0, 1.15, 1.2], "tint": [0.808, 0.784, 0.761],
+      "solid": true, "hp": 0.0, "damageClass": "stone"
+    },
+    "gunsmith_bench": {
+      "shape": "box", "material": "floor_wood_dark", "size": [2.2, 0.86, 0.8], "tint": [0.894, 0.839, 0.769],
+      "solid": true, "hp": 0.0, "damageClass": "wood"
+    }
+  }
+}

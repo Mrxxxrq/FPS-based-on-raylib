@@ -47,7 +47,7 @@ static void InstantiateProps(void)
         p->hp = pd->hp > 0.0f ? pd->hp : -1.0f;
         p->maxHp = pd->hp > 0.0f ? pd->hp : -1.0f;
         p->mat = (unsigned char)pd->mat;
-        p->loot = pd->loot;
+        p->lootTable = pd->lootTable;
         p->shake = 0.0f;
     }
 }
@@ -106,42 +106,50 @@ void Level_ReloadLayoutAndSpawn(void)
     g_game.clearDelay = 0.0f;
 }
 
+/*
+ * Level_DropLootTable —— 通用加权掉落表解释器（resources/defs/loot.json）。
+ *   · weight > 0 的条目按权重抽一项（权重总和不必是 100）；
+ *   · weight == 0 的条目必然掉落；
+ *   · pickup 可以是 { ifOwnedWeapon: "...", then: "...", else: "..." } 条件形式；
+ *   · offset 是相对掉落点的世界坐标偏移。
+ * 道具（Level_OnPropDestroyed）与敌人（Pickup_DropLoot）都走这里。
+ */
+void Level_DropLootTable(int tableIdx, Vector3 pos)
+{
+    if (tableIdx < 0 || tableIdx >= g_lootTableCount) return;
+    const LootTable *t = &g_lootTables[tableIdx];
+    int total = 0;
+    for (int i = 0; i < t->count; i++) if (!t->entries[i].always) total += t->entries[i].weight;
+    int chosen = -1;
+    if (total > 0) {
+        int roll = rand() % total, acc = 0;
+        for (int i = 0; i < t->count; i++) {
+            if (t->entries[i].always) continue;
+            acc += t->entries[i].weight;
+            if (roll < acc) { chosen = i; break; }
+        }
+    }
+    for (int i = 0; i < t->count; i++) {
+        const LootEntry *e = &t->entries[i];
+        if (!e->always && i != chosen) continue;
+        int pk = e->pickup;
+        if (e->conditional) {
+            bool owned = e->ifOwnedWeapon >= 0 && e->ifOwnedWeapon < g_weaponCount && g_player.owned[e->ifOwnedWeapon];
+            pk = owned ? e->thenPickup : e->elsePickup;
+        }
+        if (pk < 0 || pk >= g_pickupTypeCount) continue;
+        Vector3 q = { pos.x + e->offset[0], pos.y + e->offset[1], pos.z + e->offset[2] };
+        Pickup_SpawnWorld(pk, q);
+    }
+}
+
 /* 道具被打碎时的掉落表（由 world.c 的 World_DamageProp 调用）。 */
 void Level_OnPropDestroyed(const Prop *p, Vector3 at)
 {
     (void)at;
-    if (!p || p->loot == 0) return;
-    int r = rand() % 100;
+    if (!p) return;
     Vector3 pos = { p->pos.x, p->pos.y, p->pos.z };   /* 保留平台高度 */
-    if (p->loot == 1) {              /* crate */
-        if (r < 28) Pickup_SpawnWorld(PICKUP_AMMO_BULLETS, pos);
-        else if (r < 46) Pickup_SpawnWorld(PICKUP_HEALTH_S, pos);
-        else if (r < 62) Pickup_SpawnWorld(g_player.owned[1] ? PICKUP_AMMO_SHELLS : PICKUP_AMMO_BULLETS, pos);
-        else if (r < 78) Pickup_SpawnWorld(g_player.owned[2] ? PICKUP_AMMO_SMG : PICKUP_HEALTH_S, pos);
-        else if (r < 91) Pickup_SpawnWorld(PICKUP_ARMOR, pos);
-        else Pickup_SpawnWorld(PICKUP_HEALTH_L, pos);
-    } else if (p->loot == 2) {       /* barrel */
-        if (r < 42) Pickup_SpawnWorld(PICKUP_AMMO_BULLETS, pos);
-        else if (r < 72) Pickup_SpawnWorld(PICKUP_HEALTH_S, pos);
-        else Pickup_SpawnWorld(PICKUP_ARMOR, pos);
-    } else if (p->loot == 3) {       /* pew */
-        Pickup_SpawnWorld(r < 55 ? PICKUP_ARMOR : PICKUP_HEALTH_L, pos);
-    }
+    Level_DropLootTable(p->lootTable, pos);
 }
 
-/* 拾取物贴图路径（历史接口，保留给测试 / 工具；assets.c 有等价表）。 */
-const char *Level_PickupTexPath(PickupKind kind)
-{
-    static const char *paths[PICKUP_KIND_COUNT] = {
-        "sprites/pickup_health.png",
-        "sprites/pickup_health.png",
-        "sprites/pickup_armor.png",
-        "sprites/pickup_ammo_bullets.png",
-        "sprites/pickup_ammo_shells.png",
-        "sprites/pickup_ammo_smg.png",
-        "sprites/pickup_shotgun.png",
-        "sprites/pickup_smg.png",
-        "sprites/pickup_sigil.png"
-    };
-    return (kind >= 0 && kind < PICKUP_KIND_COUNT) ? paths[kind] : paths[0];
-}
+/* 拾取物贴图路径由 resources/defs/pickups.json 的 texture 字段决定（见 content.c）。 */

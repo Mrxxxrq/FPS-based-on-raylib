@@ -116,18 +116,8 @@ void Game_StartNew(void)
  */
 const char *Game_ObjectiveText(void)
 {
-    static char buf[160];
-    int gate = World_FindDoor("gate");
-    int front = World_FindDoor("front_door");
-    bool gateOpen = World_DoorIsOpen(gate);
-    bool frontDoorOpen = World_DoorIsOpen(front);
-    if (gateOpen) return "目标：穿过铁闸，踏入黑曜圣所";
-    if (!frontDoorOpen) return "目标：推开前庭北面的木门，进入古堡（走到门前按 E）";
-    if (g_player.sigils >= 3) return "目标：圣印已集齐——沿大厅北侧石阶而上，开启铁闸";
-    if (g_dev.allSigils) return "目标：沿大厅北侧石阶而上，开启铁闸（万能圣印）";
-    if (g_dev.unlocked) return "目标：自由探索，用 1 / 2 / 3 切换手枪、霰弹枪、冲锋枪";
-    snprintf(buf, sizeof(buf), "目标：搜集黑曜圣印（%d/3）——军械库、礼拜堂、大厅各藏一枚", g_player.sigils);
-    return buf;
+    /* 目标提示是内容（rules.json → objectives + locale 文案），引擎只按条件顺序匹配。 */
+    return Content_ObjectiveText();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -279,33 +269,33 @@ static void FillStats(StatRow *rows, int *n, bool includeTime)
     char buf[64];
     int k = 0;
     if (includeTime) {
-        rows[k].label = "通关用时";
+        rows[k].label = Loc_Get("stats.time");
         Game_FormatTime(g_game.playTime, rows[k].value, sizeof(rows[k].value));
         k++;
     } else {
-        rows[k].label = "存活时间";
+        rows[k].label = Loc_Get("stats.survived");
         Game_FormatTime(g_game.playTime, rows[k].value, sizeof(rows[k].value));
         k++;
     }
-    rows[k].label = "击杀敌人";
+    rows[k].label = Loc_Get("stats.kills");
     snprintf(rows[k].value, sizeof(rows[k].value), "%d / %d", g_game.kills, g_game.totalEnemies);
     k++;
-    if (g_game.cheatOrTest) rows[k - 1].label = "击杀敌人 · 开发者模式";
+    if (g_game.cheatOrTest) rows[k - 1].label = Loc_Get("stats.kills_dev");
     if (g_game.state == STATE_VICTORY) {
-        rows[k].label = "射击命中率";
+        rows[k].label = Loc_Get("stats.accuracy");
         int acc = g_game.shotsFired > 0 ? (g_game.shotsHit * 100) / g_game.shotsFired : 0;
         snprintf(rows[k].value, sizeof(rows[k].value), "%d%%（%d / %d）", acc, g_game.shotsHit, g_game.shotsFired);
         k++;
-        rows[k].label = "承受伤害";
+        rows[k].label = Loc_Get("stats.damage");
         snprintf(rows[k].value, sizeof(rows[k].value), "%d", (int)(g_game.damageTaken + 0.5f));
         k++;
     } else {
-        rows[k].label = "射击命中率";
+        rows[k].label = Loc_Get("stats.accuracy");
         int acc = g_game.shotsFired > 0 ? (g_game.shotsHit * 100) / g_game.shotsFired : 0;
         snprintf(rows[k].value, sizeof(rows[k].value), "%d%%", acc);
         k++;
     }
-    rows[k].label = g_game.state == STATE_VICTORY ? "最终得分" : "当前得分";
+    rows[k].label = g_game.state == STATE_VICTORY ? Loc_Get("stats.score_final") : Loc_Get("stats.score_current");
     snprintf(buf, sizeof(buf), "%d", g_game.score);
     snprintf(rows[k].value, sizeof(rows[k].value), "%s", buf);
     k++;
@@ -315,11 +305,22 @@ static void FillStats(StatRow *rows, int *n, bool includeTime)
 /* ------------------------------------------------------------------------- */
 /* State overlays                                                            */
 /* ------------------------------------------------------------------------- */
-static const char *const s_titleItems[] = { "开始游戏", "操作说明", "退出游戏" };
-static const char *const s_pauseItems[] = { "继续游戏", "重新开始", "操作说明", "返回标题", "退出游戏" };
-static const char *const s_deadItems[]  = { "重新开始", "返回标题", "退出游戏" };
-static const char *const s_victoryItems[] = { "再来一局", "返回标题", "退出游戏" };
-static const char *const s_helpItems[]  = { "返回" };
+/* 菜单文案全部来自 locale；Game_Init 时（Content_Load 之后）取一次。 */
+static const char *s_titleItems[3];
+static const char *s_pauseItems[5];
+static const char *s_deadItems[3];
+static const char *s_victoryItems[3];
+static const char *s_helpItems[1];
+
+static void InitUiStrings(void)
+{
+    s_titleItems[0] = Loc_Get("menu.start"); s_titleItems[1] = Loc_Get("menu.howto"); s_titleItems[2] = Loc_Get("menu.quit");
+    s_pauseItems[0] = Loc_Get("menu.resume"); s_pauseItems[1] = Loc_Get("menu.restart"); s_pauseItems[2] = Loc_Get("menu.howto");
+    s_pauseItems[3] = Loc_Get("menu.to_title"); s_pauseItems[4] = Loc_Get("menu.quit");
+    s_deadItems[0] = Loc_Get("menu.restart"); s_deadItems[1] = Loc_Get("menu.to_title"); s_deadItems[2] = Loc_Get("menu.quit");
+    s_victoryItems[0] = Loc_Get("menu.again"); s_victoryItems[1] = Loc_Get("menu.to_title"); s_victoryItems[2] = Loc_Get("menu.quit");
+    s_helpItems[0] = Loc_Get("menu.back");
+}
 
 /*
  * DrawDevOverlay —— 开发者面板与操作提示条（由 Game_DrawOverlay 调用）：
@@ -334,8 +335,8 @@ static void DrawDevOverlay(void)
         float x = 736.0f, y = 62.0f, w = 516.0f, h = 582.0f;
         UI_DrawNineSlice(g_texUiPanelA, (Rectangle){ x, y, w, h }, 24.0f, 2.0f, (Color){ 214, 208, 240, 255 });
         DrawRectangle((int)x + 54, (int)y + 28, 5, 34, ColA(kUiGold, 1.0f));
-        DrawTextEx(g_fontHud, "开发者模式", (Vector2){ x + 68, y + 24 }, 36.0f, 1.0f, ColA(kUiPaper, 1.0f));
-        DrawTextEx(g_fontHud, "OBSIDIAN / LOCAL SESSION", (Vector2){ x + 70, y + 68 }, 24.0f, 1.0f, ColA(kUiMuted, 0.9f));
+        DrawTextEx(g_fontHud, Loc_Get("dev.title"), (Vector2){ x + 68, y + 24 }, 36.0f, 1.0f, ColA(kUiPaper, 1.0f));
+        DrawTextEx(g_fontHud, Loc_Get("dev.session"), (Vector2){ x + 70, y + 68 }, 24.0f, 1.0f, ColA(kUiMuted, 0.9f));
         DrawRectangle((int)x + 56, (int)y + 102, (int)w - 112, 1, ColA(kUiDeep, 0.9f));
         for (int i = 0; i < count; i++) {
             bool sel = (i == g_devUI.selected);
@@ -355,7 +356,7 @@ static void DrawDevOverlay(void)
                 DrawTextEx(g_fontHud, label, (Vector2){ x + w - 64.0f - ls.x, ry + 4 }, 24.0f, 1.0f, lc);
                 DrawRectangle((int)(x + w - 72.0f - ls.x), (int)ry + 14, 6, 6, lc);
             } else if (i == DEV_REFILL_HEALTH || i == DEV_RESTOCK) {
-                const char *go = "执行";
+                const char *go = Loc_Get("dev.execute");
                 Vector2 ls = MeasureTextEx(g_fontHud, go, 24.0f, 1.0f);
                 DrawTextEx(g_fontHud, go, (Vector2){ x + w - 64.0f - ls.x, ry + 4 }, 24.0f, 1.0f, ColA(kUiGold, 1.0f));
             }
@@ -363,8 +364,8 @@ static void DrawDevOverlay(void)
         float footY = y + 116.0f + count * 42.0f + 6.0f;
         DrawRectangle((int)x + 56, (int)footY, (int)w - 112, 1, ColA(kUiDeep, 0.9f));
         DrawTextEx(g_fontHud, Dev_PanelHint(), (Vector2){ x + 58, footY + 12 }, 24.0f, 1.0f, ColA(kUiPaper, 0.95f));
-        DrawTextEx(g_fontHud, "仅本次运行生效", (Vector2){ x + 58, footY + 44 }, 24.0f, 1.0f, ColA(kUiMuted, 0.85f));
-        DrawTextEx(g_fontHud, "使用后本局不计正常战绩", (Vector2){ x + 58, footY + 74 }, 24.0f, 1.0f, ColA(kUiMuted, 0.85f));
+        DrawTextEx(g_fontHud, Loc_Get("dev.foot1"), (Vector2){ x + 58, footY + 44 }, 24.0f, 1.0f, ColA(kUiMuted, 0.85f));
+        DrawTextEx(g_fontHud, Loc_Get("dev.foot2"), (Vector2){ x + 58, footY + 74 }, 24.0f, 1.0f, ColA(kUiMuted, 0.85f));
     }
     if (g_devUI.notice > 0.0f && g_devUI.noticeText[0]) {
         float a = Clamp(g_devUI.notice / 0.42f, 0.0f, 1.0f);
@@ -382,17 +383,17 @@ static void DrawTitleOverlay(void)
     DrawRectangleGradientV(0, 0, SCREEN_W, SCREEN_H, (Color){ 5, 6, 14, 70 }, (Color){ 6, 6, 20, 196 });
 
     float pulse = 0.5f + 0.5f * sinf(t * 1.3f);
-    DrawCentered(g_fontTitle, "黑曜堡", cx, 56.0f, 96.0f, 20.0f, (Color){ 10, 8, 30, 240 });
-    DrawCentered(g_fontTitle, "黑曜堡", cx, 50.0f, 96.0f, 20.0f, (Color){ 244, (unsigned char)(190 + 22 * pulse), (unsigned char)(96 + 26 * pulse), 255 });
+    DrawCentered(g_fontTitle, Loc_Get("game.title"), cx, 56.0f, 96.0f, 20.0f, (Color){ 10, 8, 30, 240 });
+    DrawCentered(g_fontTitle, Loc_Get("game.title"), cx, 50.0f, 96.0f, 20.0f, (Color){ 244, (unsigned char)(190 + 22 * pulse), (unsigned char)(96 + 26 * pulse), 255 });
 
     DrawRibbon(g_texUiHeaderC, cx, 192.0f, 660.0f, 2.0f, 1.0f, WHITE);
-    DrawCentered(g_fontHeading, "OBSIDIAN  KEEP", cx, 204.0f, 36.0f, 8.0f, ColA(kUiPaper, 1.0f));
-    DrawCentered(g_fontHud, "第一人称复古射击  ·  夜探黑曜圣所", cx, 272.0f, 24.0f, 2.0f, ColA(kUiMuted, 1.0f));
+    DrawCentered(g_fontHeading, Loc_Get("game.subtitle"), cx, 204.0f, 36.0f, 8.0f, ColA(kUiPaper, 1.0f));
+    DrawCentered(g_fontHud, Loc_Get("game.tagline"), cx, 272.0f, 24.0f, 2.0f, ColA(kUiMuted, 1.0f));
 
     DrawMenuList(s_titleItems, 3, 356, 1.0f);
 
-    DrawKeyHint("W / S 或 方向键 选择      Enter 确认      也可用鼠标点击", 730.0f, 1.0f);
-    DrawCentered(g_fontHud, "v1.1  ·  raylib 6.2  ·  素材 CC0 / OFL / BSD-3", cx, 768.0f, 24.0f, 1.0f, (Color){ 150, 146, 190, 255 });
+    DrawKeyHint(Loc_Get("game.keyhint.title"), 730.0f, 1.0f);
+    DrawCentered(g_fontHud, Loc_Get("game.version"), cx, 768.0f, 24.0f, 1.0f, (Color){ 150, 146, 190, 255 });
 }
 
 /* DrawHelpOverlay —— 操作说明页：九行键位表 + 切枪补充说明 + 返回按钮 + 玩法提示 */
@@ -403,21 +404,13 @@ static void DrawHelpOverlay(void)
     float px = cx - 436.0f, py = 62.0f, pw = 872.0f, ph = 664.0f;
     UI_DrawNineSlice(g_texUiPanelE, (Rectangle){ px, py, pw, ph }, 32.0f, 2.0f, (Color){ 170, 164, 208, 255 });
 
-    DrawCentered(g_fontTitle, "操作说明", cx, py + 24.0f, 60.0f, 10.0f, ColA(kUiPaper, 1.0f));
+    DrawCentered(g_fontTitle, Loc_Get("game.help_title"), cx, py + 24.0f, 60.0f, 10.0f, ColA(kUiPaper, 1.0f));
     DrawRectangle((int)px + 74, (int)py + 108, (int)pw - 148, 2, ColA(kUiGold, 0.85f));
 
-    static const char *labels[9] = { "移动", "视角", "开火", "装填", "切换武器", "下蹲 / 跳跃", "冲刺", "互动", "暂停" };
-    static const char *keys[9] = {
-        "W  A  S  D",
-        "鼠标 / 方向键",
-        "鼠标左键",
-        "R",
-        "1 手枪   ·   2 霰弹枪   ·   3 冲锋枪",
-        "Ctrl 或 C   /   空格",
-        "Shift",
-        "E（开门 · 开铁闸）",
-        "Esc"
-    };
+    const char *labels[9] = { Loc_Get("help.row.move"), Loc_Get("help.row.look"), Loc_Get("help.row.fire"), Loc_Get("help.row.reload"),
+                              Loc_Get("help.row.weapon"), Loc_Get("help.row.crouchjump"), Loc_Get("help.row.sprint"), Loc_Get("help.row.interact"), Loc_Get("help.row.pause") };
+    const char *keys[9] = { Loc_Get("help.key.move"), Loc_Get("help.key.look"), Loc_Get("help.key.fire"), Loc_Get("help.key.reload"),
+                            Loc_Get("help.key.weapon"), Loc_Get("help.key.crouchjump"), Loc_Get("help.key.sprint"), Loc_Get("help.key.interact"), Loc_Get("help.key.pause") };
     for (int i = 0; i < 9; i++) {
         float ry = py + 124.0f + (float)i * 44.0f;
         if (i & 1) DrawRectangle((int)px + 60, (int)ry - 6, (int)pw - 120, 38, ColA(kUiIndigo, 0.55f));
@@ -425,9 +418,9 @@ static void DrawHelpOverlay(void)
         Vector2 ks = MeasureTextEx(g_fontHud, keys[i], 24.0f, 1.0f);
         DrawTextEx(g_fontHud, keys[i], (Vector2){ px + pw - 88.0f - ks.x, ry }, 24.0f, 1.0f, ColA(kUiPaper, 1.0f));
     }
-    DrawKeyHint("滚轮也可切枪；M3 武器 · M1 霰弹枪 · M2 冲锋枪。", 620.0f, 0.95f);
+    DrawKeyHint(Loc_Get("help.hint.cycle"), 620.0f, 0.95f);
     DrawMenuList(s_helpItems, 1, 664, 1.0f);
-    DrawKeyHint("提示：木门靠近后按 E 推开；铁闸需要三枚黑曜圣印；木箱与油桶可以打碎，里面常有补给。", 748.0f, 0.95f);
+    DrawKeyHint(Loc_Get("help.hint.tips"), 748.0f, 0.95f);
 }
 
 /* DrawPauseOverlay —— 暂停界面：当前用时 / 击杀 / 圣印数 + 5 项菜单 + 开发者模式标注 */
@@ -435,16 +428,21 @@ static void DrawPauseOverlay(void)
 {
     float cx = SCREEN_W * 0.5f;
     DrawRectangle(0, 0, SCREEN_W, SCREEN_H, ColA(kUiDeep, 0.74f));
-    DrawCentered(g_fontTitle, "暂停", cx, 62.0f, 84.0f, 14.0f, ColA(kUiPaper, 1.0f));
+    DrawCentered(g_fontTitle, Loc_Get("game.pause_title"), cx, 62.0f, 84.0f, 14.0f, ColA(kUiPaper, 1.0f));
     char buf[96];
     Game_FormatTime(g_game.playTime, buf, sizeof(buf));
     char line[160];
-    snprintf(line, sizeof(line), "用时 %s   ·   击杀 %d / %d   ·   圣印 %d / 3", buf, g_game.kills, g_game.totalEnemies, g_player.sigils);
+    {
+        char kb[16], tb[16], gb[16], nb[16];
+        snprintf(kb, sizeof(kb), "%d", g_game.kills); snprintf(tb, sizeof(tb), "%d", g_game.totalEnemies);
+        snprintf(gb, sizeof(gb), "%d", g_player.sigils); snprintf(nb, sizeof(nb), "%d", g_rules.relicRequired);
+        snprintf(line, sizeof(line), "%s", Loc_Fmt("pause.stats", "time", buf, "kills", kb, "total", tb, "relic", g_rules.relicShort, "got", gb, "need", nb, NULL));
+    }
     DrawCentered(g_fontHud, line, cx, 178.0f, 24.0f, 1.0f, ColA(kUiMuted, 1.0f));
     DrawRectangle((int)cx - 220, 220, 440, 2, ColA(kUiGold, 0.75f));
     DrawMenuList(s_pauseItems, 5, 238, 1.0f);
-    if (g_game.cheatOrTest) DrawCentered(g_fontHud, "本局使用开发者模式（未开启时不计入正常战绩）", cx, 596.0f, 24.0f, 1.0f, ColA(kUiGreen, 0.95f));
-    DrawKeyHint("W / S 或 方向键 选择      Enter 确认      Esc 继续游戏", 668.0f, 1.0f);
+    if (g_game.cheatOrTest) DrawCentered(g_fontHud, Loc_Get("pause.devnote"), cx, 596.0f, 24.0f, 1.0f, ColA(kUiGreen, 0.95f));
+    DrawKeyHint(Loc_Get("game.keyhint.pause"), 668.0f, 1.0f);
 }
 
 /* DrawDeadOverlay —— 阵亡结算页：0.45s 后淡入，显示统计面板与 3 项菜单（0.45s 后才可操作） */
@@ -454,16 +452,16 @@ static void DrawDeadOverlay(void)
     float a = Clamp((g_game.stateTime - 0.45f) / 0.55f, 0.0f, 1.0f);
     if (a <= 0.0f) return;
     DrawRectangle(0, 0, SCREEN_W, SCREEN_H, ColA((Color){ 30, 6, 16, 255 }, a * 0.78f));
-    DrawCentered(g_fontTitle, "你已阵亡", cx, 54.0f, 84.0f, 14.0f, ColA((Color){ 232, 84, 72, 255 }, a));
-    DrawCentered(g_fontHud, "黑曜堡的阴影吞噬了又一位闯入者。", cx, 176.0f, 24.0f, 1.0f, ColA(kUiMuted, a));
+    DrawCentered(g_fontTitle, Loc_Get("dead.title"), cx, 54.0f, 84.0f, 14.0f, ColA((Color){ 232, 84, 72, 255 }, a));
+    DrawCentered(g_fontHud, Loc_Get("dead.subtitle"), cx, 176.0f, 24.0f, 1.0f, ColA(kUiMuted, a));
 
     StatRow rows[6];
     int n = 0;
     FillStats(rows, &n, false);
     DrawStatsPanel(cx - 310.0f, 222.0f, 620.0f, rows, n);
     if (a >= 0.999f) DrawMenuList(s_deadItems, 3, 458, 1.0f);
-    DrawKeyHint("W / S 或 方向键 选择      Enter 确认", 700.0f, a);
-    if (g_game.cheatOrTest) DrawCentered(g_fontHud, "本局使用开发者模式，非正常通关", cx, 748.0f, 24.0f, 1.0f, ColA(kUiGreen, a));
+    DrawKeyHint(Loc_Get("game.keyhint.basic"), 700.0f, a);
+    if (g_game.cheatOrTest) DrawCentered(g_fontHud, Loc_Get("common.cheat_note"), cx, 748.0f, 24.0f, 1.0f, ColA(kUiGreen, a));
 }
 
 /* DrawVictoryOverlay —— 通关结算页：0.9s 后淡入，显示"圣所已净化"、统计面板与 3 项菜单 */
@@ -474,17 +472,17 @@ static void DrawVictoryOverlay(void)
     if (a <= 0.0f) return;
     DrawRectangleGradientV(0, 0, SCREEN_W, SCREEN_H, ColA(kUiDeep, a * 0.88f), ColA((Color){ 26, 12, 36, 255 }, a * 0.92f));
     float pulse = 0.5f + 0.5f * sinf(g_game.time * 2.0f);
-    DrawCentered(g_fontTitle, "圣所已净化", cx, 38.0f, 72.0f, 14.0f, ColA((Color){ 250, (unsigned char)(200 + 30 * pulse), 118, 255 }, a));
+    DrawCentered(g_fontTitle, Loc_Get("victory.title"), cx, 38.0f, 72.0f, 14.0f, ColA((Color){ 250, (unsigned char)(200 + 30 * pulse), 118, 255 }, a));
     DrawRibbon(g_texUiHeaderE, cx, 128.0f, 704.0f, 2.0f, a, WHITE);
-    DrawCentered(g_fontHud, "黑曜圣所的光芒穿透了永夜，黑曜堡重归寂静。", cx, 146.0f, 24.0f, 1.0f, ColA(kUiPaper, a));
+    DrawCentered(g_fontHud, Loc_Get("victory.subtitle"), cx, 146.0f, 24.0f, 1.0f, ColA(kUiPaper, a));
 
     StatRow rows[6];
     int n = 0;
     FillStats(rows, &n, true);
     DrawStatsPanel(cx - 320.0f, 208.0f, 640.0f, rows, n);
     if (a >= 0.999f) DrawMenuList(s_victoryItems, 3, 470, 1.0f);
-    DrawKeyHint("W / S 或 方向键 选择      Enter 确认", 704.0f, a);
-    if (g_game.cheatOrTest) DrawCentered(g_fontHud, "本局使用开发者模式，非正常通关", cx, 748.0f, 24.0f, 1.0f, ColA(kUiGreen, a));
+    DrawKeyHint(Loc_Get("game.keyhint.basic"), 704.0f, a);
+    if (g_game.cheatOrTest) DrawCentered(g_fontHud, Loc_Get("common.cheat_note"), cx, 748.0f, 24.0f, 1.0f, ColA(kUiGreen, a));
 }
 
 /*
@@ -522,6 +520,7 @@ void Game_DrawOverlay(void)
  */
 void Game_Init(void)
 {
+    InitUiStrings();   /* menus are content (locale) too */
     Dev_ResetSession();
     srand((unsigned int)time(NULL));
     PlayMusicStream(g_musicAmbient);

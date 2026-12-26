@@ -22,6 +22,8 @@ uniform float fogEnd;
 uniform float fogDensity;
 uniform vec3 ambientSky;
 uniform vec3 ambientGround;
+uniform vec3 keyDir;        // direction towards the cool key/skylight
+uniform vec3 keyColor;
 uniform vec3 cameraPos;
 uniform float exposure;
 uniform int lightCount;
@@ -65,6 +67,15 @@ void main()
     vec3 ambient = mix(ambientGround, ambientSky, 0.5 + 0.5 * N.y);
     vec3 color = diffuseAlbedo * ambient;
 
+    // soft directional key light: gives form to faces that no torch reaches
+    {
+        vec3 K = normalize(keyDir);
+        float kndl = max(dot(N, K), 0.0);
+        color += diffuseAlbedo * keyColor * kndl;
+        vec3 Kh = normalize(K + V);
+        color += F0 * keyColor * pow(max(dot(N, Kh), 0.0), shininess) * specStrength * kndl * 0.8;
+    }
+
     for (int i = 0; i < lightCount; i++)
     {
         vec3 Lvec = lightPosRadius[i].xyz - fragWorldPos;
@@ -77,7 +88,7 @@ void main()
         float win = clamp(1.0 - dist / radius, 0.0, 1.0);
         float att = win * win;
         float ndl = max(dot(N, L), 0.0);
-        vec3 radiance = lightColor[i].rgb * (att * 4.0);
+        vec3 radiance = lightColor[i].rgb * (att * 3.6);
         color += diffuseAlbedo * radiance * ndl;
 
         vec3 H = normalize(L + V);

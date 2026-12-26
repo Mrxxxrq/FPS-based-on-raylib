@@ -1,0 +1,13 @@
+{
+  "format": "obsidian-content-pack",
+  "version": 2,
+  "comment": "入口清单：引擎只认识这份文件里的格式；关卡、武器、敌人、拾取物、道具原型、掉落表、规则与文案全部从这里指向的资源加载，改内容不需要重编译。",
+  "level": "levels/obsidian_keep.json",
+  "weapons": "defs/weapons.json",
+  "enemies": "defs/enemies.json",
+  "pickups": "defs/pickups.json",
+  "props": "defs/props.json",
+  "loot": "defs/loot.json",
+  "rules": "defs/rules.json",
+  "locale": "locale/zh-CN.json"
+}

@@ -38,22 +38,16 @@ DevState g_devUI;   /* 面板 UI 状态（render.c / game.c 绘制与输入使�
 #define DEV_OPTION_COUNT (DEV_CLOSE + 1)
 
 /* 面板选项文案，数组下标 = DevAction 枚举值 */
-static const char *const s_options[DEV_OPTION_COUNT] = {
-    "生命不减",
-    "无限弹药",
-    "一击必杀",
-    "万能圣印",
-    "解锁全部武器",
-    "补满生命与护甲",
-    "补满全部弹药",
-    "返回游戏"
+static const char *const s_optionKeys[DEV_OPTION_COUNT] = {
+    "dev.opt.invulnerable", "dev.opt.infinite_ammo", "dev.opt.oneshot", "dev.opt.all_sigils",
+    "dev.opt.unlock_weapons", "dev.opt.refill_health", "dev.opt.refill_ammo", "dev.opt.resume"
 };
 
 /* Dev_Options —— 返回第 index 项的中文名称（越界返回空串）。绘制面板时调用。 */
 const char *Dev_Options(int index)
 {
     if (index < 0 || index >= DEV_OPTION_COUNT) return "";
-    return s_options[index];
+    return Loc_Get(s_optionKeys[index]);
 }
 
 /*
@@ -81,8 +75,8 @@ bool Dev_IsToggleOn(int index)
 const char *Dev_ToggleLabel(int index)
 {
     if (index < 0 || index > DEV_UNLOCK_WEAPONS) return NULL;
-    if (index == DEV_UNLOCK_WEAPONS) return g_dev.unlocked ? "已解锁" : "未解锁";
-    return Dev_IsToggleOn(index) ? "已开启" : "已关闭";
+    if (index == DEV_UNLOCK_WEAPONS) return Loc_Get(g_dev.unlocked ? "dev.toggle.unlocked" : "dev.toggle.locked");
+    return Loc_Get(Dev_IsToggleOn(index) ? "dev.toggle.on" : "dev.toggle.off");
 }
 
 /* Dev_IsActionEnabled —— 当前版本所有选项都可操作（为将来置灰预留的钩子）。 */
@@ -94,7 +88,7 @@ bool Dev_IsActionEnabled(int index)
 /* Dev_PanelHint —— 面板底部键位说明。 */
 const char *Dev_PanelHint(void)
 {
-    return "W / S 选择  ·  Enter 或 V 确认  ·  Esc 关闭";
+    return Loc_Get("dev.hint");
 }
 
 /*
@@ -166,7 +160,7 @@ static void GrantAllWeapons(void)
 {
     Player *p = &g_player;
     g_dev.unlocked = true;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < g_weaponCount; i++) {
         g_dev.unlockedWeapons[i] = true;
         p->owned[i] = true;
         if (i != p->weapon) {
@@ -194,40 +188,40 @@ void Dev_Select(int index)
     switch ((DevAction)index) {
         case DEV_TOGGLE_INVULNERABLE:
             g_dev.invulnerable = !g_dev.invulnerable;
-            Notice(g_dev.invulnerable ? "生命不减：已开启（敌方伤害无效）" : "生命不减：已关闭");
+            Notice(Loc_Get(g_dev.invulnerable ? "dev.notice.invuln_on" : "dev.notice.invuln_off"));
             break;
         case DEV_TOGGLE_AMMO:
             g_dev.infiniteAmmo = !g_dev.infiniteAmmo;
-            Notice(g_dev.infiniteAmmo ? "无限弹药：已开启（开火与装填不耗弹）" : "无限弹药：已关闭");
+            Notice(Loc_Get(g_dev.infiniteAmmo ? "dev.notice.ammo_on" : "dev.notice.ammo_off"));
             break;
         case DEV_TOGGLE_ONESHOT:
             g_dev.oneShot = !g_dev.oneShot;
-            Notice(g_dev.oneShot ? "一击必杀：已开启（保留爆头判定）" : "一击必杀：已关闭");
+            Notice(Loc_Get(g_dev.oneShot ? "dev.notice.oneshot_on" : "dev.notice.oneshot_off"));
             break;
         case DEV_TOGGLE_SIGILS:
             g_dev.allSigils = !g_dev.allSigils;
-            Notice(g_dev.allSigils ? "万能圣印：已开启（无需集齐即可开铁闸）" : "万能圣印：已关闭");
+            Notice(Loc_Get(g_dev.allSigils ? "dev.notice.sigils_on" : "dev.notice.sigils_off"));
             break;
         case DEV_UNLOCK_WEAPONS:
             GrantAllWeapons();
-            Notice("已解锁全部武器：按 1 / 2 / 3 或滚轮切换");
+            Notice(Loc_Get("dev.notice.unlocked"));
             break;
         case DEV_REFILL_HEALTH:
-            p->health = 100.0f;
-            p->armor = 100.0f;
-            p->healthEcho = 100.0f;
-            p->armorEcho = 100.0f;
-            Notice("生命与护甲已补满");
+            p->health = g_rules.maxHealth;
+            p->armor = g_rules.maxArmor;
+            p->healthEcho = g_rules.maxHealth;
+            p->armorEcho = g_rules.maxArmor;
+            Notice(Loc_Get("dev.notice.healed"));
             break;
         case DEV_RESTOCK:
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < g_weaponCount; i++) {
                 if (!p->owned[i] && !g_dev.unlockedWeapons[i]) continue;
                 p->mag[i] = g_weaponDefs[i].magSize;
                 p->reserve[i] = g_weaponDefs[i].maxReserve;
             }
             p->reloading = false;
             p->reloadTimer = 0.0f;
-            Notice("当前武器弹药已全部补满");
+            Notice(Loc_Get("dev.notice.refilled"));
             break;
         default:
             break;

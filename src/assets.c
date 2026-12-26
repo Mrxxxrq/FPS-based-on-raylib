@@ -35,15 +35,10 @@
 /* ---- 全局资源句柄（extern 声明见 game.h） ---------------------------------- */
 Texture2D g_texWorld[TEX_COUNT];
 Texture2D g_texNormal[TEX_COUNT];
-Texture2D g_texEnemyGuard, g_texEnemyElite, g_texSky;
-Texture2D g_texView[3];
-Texture2D g_texViewFire[3];
-Texture2D g_texViewB[3];
-Texture2D g_texPickup[PICKUP_KIND_COUNT];
+Texture2D g_texSky;
 Texture2D g_texBanner, g_texFlame, g_texTorch, g_texPortal, g_texMuzzle, g_texMuzzleStar, g_texBulletHole, g_texBloodSplat, g_texSmoke, g_texCrosshair;
 Texture2D g_texUiPanelA, g_texUiPanelC, g_texUiPanelE, g_texUiBtnA, g_texUiBtnC, g_texUiBtnD, g_texUiBtnE, g_texUiHeaderC, g_texUiHeaderE, g_texUiBar;
 Texture2D g_texIcon[ICON_COUNT];
-Texture2D g_texWeaponUI[3];
 
 Font g_fontHud, g_fontBig, g_fontTitle, g_fontHeading;
 Sound g_sfx[SFX_COUNT];
@@ -283,7 +278,7 @@ void Assets_InitMeshes(void)
 
     g_quadMat = LoadMaterialDefault();
     g_quadMat.shader = g_spriteShader;
-    g_quadMat.maps[MATERIAL_MAP_DIFFUSE].texture = g_texPickup[0];
+    g_quadMat.maps[MATERIAL_MAP_DIFFUSE].texture = g_texFlame;   /* replaced per billboard */
     g_quadMat.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
 }
 
@@ -303,6 +298,11 @@ void Assets_InitMeshes(void)
  */
 void Assets_Load(void)
 {
+    /* 内容包（resources/game.json）：武器 / 敌人 / 拾取物 / 道具 / 掉落 / 规则 / 文案。
+     * 它自己会按定义加载对应的武器视图、敌人图集与拾取物贴图。 */
+    Content_Load("game.json");
+    SetWindowTitle(Loc_Get("window.title"));
+
     /* 注意：数组下标必须与 game.h 的 WorldTexId 枚举严格一致 */
     const char *worldPaths[TEX_COUNT] = {
         "textures/wall_stone.png",
@@ -335,37 +335,8 @@ void Assets_Load(void)
         g_texNormal[i] = MakeNormalMap(worldPaths[i]);
     }
 
-    /* --- 敌人与天空 --- */
-    g_texEnemyGuard = LoadTexPoint("sprites/enemy_guard.png");
-    g_texEnemyElite = LoadTexPoint("sprites/enemy_elite.png");
+    /* --- 天空全景（天空网格仍由 assets.c 管理；敌人 / 武器 / 拾取物贴图已由 content.c 加载） --- */
     g_texSky = LoadTexPoint("sky/sky_pano.png");
-
-    /* --- 第一人称武器帧（Freedoom 改编，见 weapon/README.md） ---
-     * view 为待机；viewFire 为开火帧；viewB 仅冲锋枪有第二开火帧（联动机枪循环）。
-     * 手枪 / 霰弹枪没有第二开火帧，占位指向自己的待机帧（不会被采样到）。 */
-    g_texView[0] = LoadTexPoint("sprites/view_pistol.png");
-    g_texView[1] = LoadTexPoint("sprites/view_shotgun.png");
-    g_texView[2] = LoadTexPoint("sprites/view_smg.png");
-    g_texViewFire[0] = LoadTexPoint("sprites/view_pistol_fire.png");
-    g_texViewFire[1] = LoadTexPoint("sprites/view_shotgun_fire.png");
-    g_texViewFire[2] = LoadTexPoint("sprites/view_smg.png");
-    g_texViewB[0] = g_texView[0];
-    g_texViewB[1] = g_texView[1];
-    g_texViewB[2] = LoadTexPoint("sprites/view_smg_b.png");
-
-    /* --- 拾取物图标（下标与 PickupKind 一致；大小治疗共用同一贴图） --- */
-    const char *pickupPaths[PICKUP_KIND_COUNT] = {
-        "sprites/pickup_health.png",
-        "sprites/pickup_health.png",
-        "sprites/pickup_armor.png",
-        "sprites/pickup_ammo_bullets.png",
-        "sprites/pickup_ammo_shells.png",
-        "sprites/pickup_ammo_smg.png",
-        "sprites/pickup_shotgun.png",
-        "sprites/pickup_smg.png",
-        "sprites/pickup_sigil.png"
-    };
-    for (int i = 0; i < PICKUP_KIND_COUNT; i++) g_texPickup[i] = LoadTexPoint(pickupPaths[i]);
 
     /* --- 场景 / 特效贴图 --- */
     g_texBanner = LoadTexPoint("sprites/banner.png");
@@ -401,13 +372,6 @@ void Assets_Load(void)
         "sprites/icon_skull.png"
     };
     for (int i = 0; i < ICON_COUNT; i++) g_texIcon[i] = LoadTexPoint(iconPaths[i]);
-    const char *weaponUiPaths[3] = {
-        "ui/weapon_pistol.png",
-        "ui/weapon_shotgun.png",
-        "ui/weapon_smg.png"
-    };
-    for (int i = 0; i < 3; i++) g_texWeaponUI[i] = LoadTexPoint(weaponUiPaths[i]);
-
     /* --- 字体：Fusion Pixel 12px（SIL OFL 1.1）---
      * 四个语义字体句柄共享同一图集（拷贝同一个 Font 值），字号在绘制时按
      * 12 的整数倍给出（12 / 24 / 36 / 48 / 60 / 72 / 96…）。 */
@@ -513,10 +477,8 @@ void Assets_Unload(void)
         UnloadTexture(g_texWorld[i]);
         if (g_texNormal[i].id > 0) UnloadTexture(g_texNormal[i]);
     }
-    UnloadTexture(g_texEnemyGuard); UnloadTexture(g_texEnemyElite); UnloadTexture(g_texSky);
-    for (int i = 0; i < 3; i++) { UnloadTexture(g_texView[i]); UnloadTexture(g_texViewFire[i]); UnloadTexture(g_texWeaponUI[i]); }
-    UnloadTexture(g_texViewB[2]);
-    for (int i = 0; i < PICKUP_KIND_COUNT; i++) UnloadTexture(g_texPickup[i]);
+    UnloadTexture(g_texSky);
+    Content_Unload();   /* weapon / pickup / enemy textures owned by the content pack */
     for (int i = 0; i < ICON_COUNT; i++) UnloadTexture(g_texIcon[i]);
     UnloadTexture(g_texBanner); UnloadTexture(g_texFlame); UnloadTexture(g_texTorch);
     UnloadTexture(g_texPortal); UnloadTexture(g_texMuzzle); UnloadTexture(g_texMuzzleStar);

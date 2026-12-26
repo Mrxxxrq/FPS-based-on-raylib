@@ -289,13 +289,12 @@ static void DrawEnemies(void)
         Vector4 uv = { col / 8.0f, row / 7.0f, 1.0f / 8.0f, 1.0f / 7.0f };
         float sc = e->scale;
         float size = 2.40f * sc;
-        Color tint = WHITE;
-        if (e->hurtFlash > 0.0f) {
-            float kk = Clamp(e->hurtFlash / 0.14f, 0.0f, 1.0f);
-            tint = (Color){ 255, (unsigned char)(255 - 120 * kk), (unsigned char)(255 - 120 * kk), 255 };
-        }
-        if (e->type == ENEMY_INQUISITOR) {
-            tint = (Color){ 235, 225, 235, 255 };
+        const EnemyDef *ed = &g_enemyDefs[e->type];
+        Color tint;
+        {
+            float dim = 1.0f;
+            if (e->hurtFlash > 0.0f) dim = 1.0f - 0.47f * Clamp(e->hurtFlash / 0.14f, 0.0f, 1.0f);
+            tint = (Color){ (unsigned char)(ed->tint[0] * 255.0f), (unsigned char)(ed->tint[1] * 255.0f * dim), (unsigned char)(ed->tint[2] * 255.0f * dim), 255 };
         }
         Vector3 base = { e->pos.x, e->pos.y, e->pos.z };
         DrawBillboardCut(Enemy_GetTexture(e->type), uv, base, size, size, tint, 0.5f);
@@ -308,7 +307,7 @@ static void DrawEnemies(void)
                 e->pos.y + e->height * 0.64f - f * 0.5f,
                 e->pos.z + fw.z * 0.46f * sc
             };
-            Color fc = (e->type == ENEMY_INQUISITOR) ? (Color){ 255, 150, 90, 255 } : (Color){ 255, 226, 160, 255 };
+            Color fc = { (unsigned char)(ed->muzzleColor[0] * 255.0f), (unsigned char)(ed->muzzleColor[1] * 255.0f), (unsigned char)(ed->muzzleColor[2] * 255.0f), 255 };
             BeginBlendMode(BLEND_ADDITIVE);
             DrawBillboardCut(g_texMuzzle, (Vector4){ 0, 0, 1, 1 }, mp, f, f, fc, 0.18f);
             EndBlendMode();
@@ -383,7 +382,7 @@ static void DrawTextAligned(Font font, const char *text, float x, float y, float
 
 /*
  * DrawReloadBar —— 准星下方（460px 处）的装填进度条：仅在 reloading 时显示，
- * 进度按 1 - reloadTimer/reloadTime，下面写"装填中…"。
+ * 进度按 1 - reloadTimer/reloadTime，下面写Loc_Get("hud.reloading")。
  */
 static void DrawReloadBar(void)
 {
@@ -402,7 +401,7 @@ static void DrawReloadBar(void)
         DrawRectangle(bx + 2, by + 2, fw, 12, (Color){ 244, 161, 58, 255 });
         DrawRectangle(bx + 2, by + 2, fw, 3, (Color){ 255, 210, 128, 255 });
     }
-    DrawTextAligned(g_fontHud, "装填中…", cx, 484.0f, 24.0f, 1.0f, (Color){ 246, 230, 196, 255 }, 1);
+    DrawTextAligned(g_fontHud, Loc_Get("hud.reloading"), cx, 484.0f, 24.0f, 1.0f, (Color){ 246, 230, 196, 255 }, 1);
 }
 
 /*
@@ -418,7 +417,7 @@ static void DrawReloadBar(void)
  *   右上：击杀 x / 总敌人数、用时 mm:ss。
  *   底部上方 y≈644：目标条（Game_ObjectiveText）居中带深色底。
  *   y=436：交互提示（普通橙色边框，锁定的铁闸提示用红色边框与文字）。
- *   其他：装填进度条、"开发者 · 各开关"标记（顶部居中）、无限弹药时的"不限"字样、
+ *   其他：装填进度条、"开发者 · 各开关"标记（顶部居中）、无限弹药时的Loc_Get("hud.unlimited")字样、
  *         屏幕顶部消息（FX_DrawMessages）。
  */
 static void DrawHud(void)
@@ -444,19 +443,19 @@ static void DrawHud(void)
     char buf[96], buf2[96];
     snprintf(buf, sizeof(buf), "%d", (int)ceilf(p->health - 0.01f));
     DrawTextAligned(g_fontBig, buf, 106.0f, 712.0f, 48.0f, 1.0f, hpCol, 0);
-    DrawTextAligned(g_fontHud, "生命", 108.0f, 770.0f, 24.0f, 1.0f, (Color){ 210, 204, 236, 255 }, 0);
+    DrawTextAligned(g_fontHud, Loc_Get("hud.health"), 108.0f, 770.0f, 24.0f, 1.0f, (Color){ 210, 204, 236, 255 }, 0);
 
     /* armor */
     Color arCol = p->armor > 0.5f ? (Color){ 170, 214, 255, 255 } : (Color){ 130, 126, 160, 255 };
     DrawTexturePro(g_texIcon[ICON_ARMOR], (Rectangle){ 0, 0, 64, 64 }, (Rectangle){ 228, 712, 62, 62 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
     snprintf(buf, sizeof(buf), "%d", (int)ceilf(p->armor - 0.01f));
     DrawTextAligned(g_fontBig, buf, 300.0f, 712.0f, 48.0f, 1.0f, arCol, 0);
-    DrawTextAligned(g_fontHud, "护甲", 302.0f, 770.0f, 24.0f, 1.0f, (Color){ 210, 204, 236, 255 }, 0);
+    DrawTextAligned(g_fontHud, Loc_Get("hud.armor"), 302.0f, 770.0f, 24.0f, 1.0f, (Color){ 210, 204, 236, 255 }, 0);
 
     /* ammo + weapon */
     int w = p->weapon;
     const WeaponDef *wd = &g_weaponDefs[w];
-    DrawTexturePro(g_texWeaponUI[w], (Rectangle){ 0, 0, 112, 56 }, (Rectangle){ 456, 712, 112, 56 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+    DrawTexturePro(wd->texUI, (Rectangle){ 0, 0, 112, 56 }, (Rectangle){ 456, 712, 112, 56 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
     Color magCol = (Color){ 255, 240, 208, 255 };
     if (p->mag[w] == 0) magCol = (Color){ 255, 104, 86, 255 };
     else if (p->mag[w] <= wd->magSize / 4) magCol = (Color){ 244, 190, 96, 255 };
@@ -468,14 +467,21 @@ static void DrawHud(void)
     DrawTextAligned(g_fontHud, wd->nameCN, 602.0f, 770.0f, 24.0f, 1.0f, (Color){ 244, 196, 108, 255 }, 0);
 
     /* sigils (right side of the panel) */
-    for (int i = 0; i < 3; i++) {
-        Color c = (i < p->sigils) ? WHITE : (Color){ 90, 84, 128, 170 };
-        DrawTexturePro(g_texIcon[ICON_SIGIL], (Rectangle){ 0, 0, 64, 64 },
-                       (Rectangle){ 952.0f + i * 50.0f, 714.0f, 48.0f, 48.0f }, (Vector2){ 0, 0 }, 0.0f, c);
+    {
+        int need = g_rules.relicRequired > 0 ? g_rules.relicRequired : 1;
+        float spacing = need > 1 ? fminf(50.0f, 148.0f / (float)(need - 1)) : 0.0f;
+        for (int i = 0; i < g_rules.relicRequired; i++) {
+            Color c = (i < p->sigils) ? WHITE : (Color){ 90, 84, 128, 170 };
+            DrawTexturePro(g_texIcon[ICON_SIGIL], (Rectangle){ 0, 0, 64, 64 },
+                           (Rectangle){ 952.0f + i * spacing, 714.0f, 48.0f, 48.0f }, (Vector2){ 0, 0 }, 0.0f, c);
+        }
+        char got[16], needbuf[16];
+        snprintf(got, sizeof(got), "%d", p->sigils);
+        snprintf(needbuf, sizeof(needbuf), "%d", g_rules.relicRequired);
+        const char *rt = Loc_Fmt("hud.relic", "short", g_rules.relicShort, "got", got, "need", needbuf, NULL);
+        DrawTextAligned(g_fontHud, rt, 1110.0f, 726.0f, 24.0f, 1.0f,
+                        p->sigils >= g_rules.relicRequired ? (Color){ 255, 210, 110, 255 } : (Color){ 214, 208, 244, 255 }, 0);
     }
-    snprintf(buf, sizeof(buf), "圣印 %d/3", p->sigils);
-    DrawTextAligned(g_fontHud, buf, 1110.0f, 726.0f, 24.0f, 1.0f,
-                    p->sigils >= 3 ? (Color){ 255, 210, 110, 255 } : (Color){ 214, 208, 244, 255 }, 0);
 
     /* ---- top-left: zone name ---- */
     const char *zone = World_ZoneName(p->pos);
@@ -483,10 +489,15 @@ static void DrawHud(void)
     DrawTextAligned(g_fontHeading, zone, 36.0f, 12.0f, 36.0f, 2.0f, (Color){ 250, 236, 204, 255 }, 0);
 
     /* ---- top-right: kills + timer ---- */
-    snprintf(buf, sizeof(buf), "击杀 %d / %d", g_game.kills, g_game.totalEnemies);
+    {
+        char kb[16], tb[16];
+        snprintf(kb, sizeof(kb), "%d", g_game.kills);
+        snprintf(tb, sizeof(tb), "%d", g_game.totalEnemies);
+        snprintf(buf, sizeof(buf), "%s", Loc_Fmt("hud.kills", "kills", kb, "total", tb, NULL));
+    }
     DrawTextAligned(g_fontHud, buf, (float)SCREEN_W - 28.0f, 16.0f, 24.0f, 1.0f, (Color){ 248, 238, 214, 255 }, 2);
     Game_FormatTime(g_game.playTime, buf2, sizeof(buf2));
-    snprintf(buf, sizeof(buf), "用时 %s", buf2);
+    snprintf(buf, sizeof(buf), "%s", Loc_Fmt("hud.time", "time", buf2, NULL));
     DrawTextAligned(g_fontHud, buf, (float)SCREEN_W - 28.0f, 46.0f, 24.0f, 1.0f, (Color){ 206, 198, 232, 255 }, 2);
 
     /* ---- objective (bottom centre above the panel) ---- */
@@ -503,18 +514,18 @@ static void DrawHud(void)
     /* Reticle, hitmarker, streaks, and weapon lighting are drawn after post FX. */
     DrawReloadBar();
     {
-        char devBuf[160] = "开发者";
-        if (g_dev.invulnerable) strncat(devBuf, " · 生命不减", sizeof(devBuf) - strlen(devBuf) - 1);
-        if (g_dev.infiniteAmmo) strncat(devBuf, " · 无限弹药", sizeof(devBuf) - strlen(devBuf) - 1);
-        if (g_dev.oneShot) strncat(devBuf, " · 一击必杀", sizeof(devBuf) - strlen(devBuf) - 1);
-        if (g_dev.allSigils) strncat(devBuf, " · 万能圣印", sizeof(devBuf) - strlen(devBuf) - 1);
-        if (g_dev.unlocked) strncat(devBuf, " · 全武器", sizeof(devBuf) - strlen(devBuf) - 1);
+        char devBuf[160]; snprintf(devBuf, sizeof(devBuf), "%s", Loc_Get("dev.tag"));
+        if (g_dev.invulnerable) strncat(devBuf, Loc_Get("dev.tag.invulnerable"), sizeof(devBuf) - strlen(devBuf) - 1);
+        if (g_dev.infiniteAmmo) strncat(devBuf, Loc_Get("dev.tag.infinite_ammo"), sizeof(devBuf) - strlen(devBuf) - 1);
+        if (g_dev.oneShot) strncat(devBuf, Loc_Get("dev.tag.oneshot"), sizeof(devBuf) - strlen(devBuf) - 1);
+        if (g_dev.allSigils) strncat(devBuf, Loc_Get("dev.tag.all_sigils"), sizeof(devBuf) - strlen(devBuf) - 1);
+        if (g_dev.unlocked) strncat(devBuf, Loc_Get("dev.tag.unlocked"), sizeof(devBuf) - strlen(devBuf) - 1);
         if (g_dev.invulnerable || g_dev.infiniteAmmo || g_dev.oneShot || g_dev.allSigils || g_dev.unlocked) {
             Vector2 dv = MeasureTextEx(g_fontHud, devBuf, 24.0f, 1.0f);
             DrawTextAligned(g_fontHud, devBuf, cx - dv.x * 0.5f, 12.0f, 24.0f, 1.0f, (Color){ 148, 230, 196, 235 }, 0);
         }
     }
-    if (g_dev.infiniteAmmo) DrawTextAligned(g_fontHud, "不限", 406.0f, 724.0f, 24.0f, 1.0f, (Color){ 164, 236, 200, 255 }, 0);
+    if (g_dev.infiniteAmmo) DrawTextAligned(g_fontHud, Loc_Get("hud.unlimited"), 406.0f, 724.0f, 24.0f, 1.0f, (Color){ 164, 236, 200, 255 }, 0);
 
     /* ---- interaction prompt ---- */
     const char *prompt = Player_CurrentInteractPrompt();
@@ -637,8 +648,9 @@ void Render_Frame(void)
     if (st == STATE_DEAD) { dmg = 0.55f; low = 0.85f; }
     float muzzle = 0.0f;
     if (st == STATE_PLAYING && p->muzzleTimer > 0.0f) {
-        float mlen = p->weapon == 1 ? 0.125f : (p->weapon == 0 ? 0.085f : 0.065f);
-        float mstr = p->weapon == 1 ? 0.80f : (p->weapon == 0 ? 0.58f : 0.40f);
+        const WeaponDef *wd = &g_weaponDefs[p->weapon];
+        float mlen = wd->muzzleTime;
+        float mstr = wd->muzzlePower;
         muzzle = Clamp(p->muzzleTimer / mlen, 0.0f, 1.0f) * mstr;
     }
     if (st == STATE_PLAYING && p->reloading && p->reloadTimer < 0.1f) muzzle = 0.20f * (p->reloadTimer / 0.1f);

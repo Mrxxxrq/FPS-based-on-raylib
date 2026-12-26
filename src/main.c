@@ -74,7 +74,7 @@ static void SetupPaths(void)
 int main(void)
 {
     SetConfigFlags(FLAG_VSYNC_HINT);
-    InitWindow(SCREEN_W, SCREEN_H, "黑曜堡 · OBSIDIAN KEEP");
+    InitWindow(SCREEN_W, SCREEN_H, "FPS");   /* real title comes from locale once the content pack is loaded */
     SetExitKey(KEY_NULL);           /* 禁用 Esc 直接关窗口：Esc 在游戏里是暂停键 */
     InitAudioDevice();
     SetTargetFPS(60);

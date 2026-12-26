@@ -84,6 +84,15 @@
 #define MAX_PICKUP_DEFS 80
 #define MAX_ENEMY_SPAWNS 32
 #define MAX_DOOR_NAV_CELLS 8
+/* ---- 内容包（resources/game.json → defs/*.json）容量上限：引擎只定义“最多支持多少”，
+ *      实际有多少种、叫什么、数值多少全部来自资源。 ---- */
+#define MAX_WEAPONS 8
+#define MAX_ENEMY_TYPES 8
+#define MAX_PICKUP_TYPES 24
+#define MAX_PROP_TYPES 32
+#define MAX_LOOT_TABLES 16
+#define MAX_LOOT_ENTRIES 16
+#define MAX_OBJECTIVES 16
 
 /* 玩家碰撞与视高 */
 #define PLAYER_RADIUS 0.30f       /* 圆柱碰撞半径（米） */
@@ -144,26 +153,12 @@ typedef enum WorldTexId {
     TEX_COUNT             /* 贴图数量哨兵 */
 } WorldTexId;
 
-/* 拾取物种类。Player_CanPickup / Player_Pickup / Pickup_DrawAll 都以它区分。 */
-typedef enum PickupKind {
-    PICKUP_HEALTH_S = 0,    /* 绷带：+15 生命 */
-    PICKUP_HEALTH_L,        /* 治疗药剂：+40 生命 */
-    PICKUP_ARMOR,           /* 锁子甲：+30 护甲 */
-    PICKUP_AMMO_BULLETS,    /* 手枪子弹：+18 备弹 */
-    PICKUP_AMMO_SHELLS,     /* 霰弹：+8 备弹（需已拥有霰弹枪） */
-    PICKUP_AMMO_SMG,        /* 冲锋枪弹：+40 备弹（需已拥有冲锋枪） */
-    PICKUP_WEAPON_SHOTGUN,  /* 新武器：霰弹枪 */
-    PICKUP_WEAPON_SMG,      /* 新武器：冲锋枪 */
-    PICKUP_SIGIL,           /* 黑曜圣印（3 枚开门） */
-    PICKUP_KIND_COUNT
-} PickupKind;
-
-/* 敌人类型：决定属性表、精灵图集与掉落表。 */
-typedef enum EnemyType {
-    ENEMY_GUARD = 0,   /* 守卫：普通近战距离点射 */
-    ENEMY_ELITE,       /* 精锐守卫：血量与爆发更高 */
-    ENEMY_INQUISITOR   /* 审判官（BOSS）：体型 1.72×，短点射压制 */
-} EnemyType;
+/* 拾取物 / 敌人的“种类”现在是内容包里的定义下标：
+ *   PickupKind → resources/defs/pickups.json 的数组顺序
+ *   EnemyType  → resources/defs/enemies.json 的数组顺序
+ * 引擎代码只按字段/特性（effect、boss、viewProfile …）工作，不再认识具体名字。 */
+typedef int PickupKind;
+typedef int EnemyType;
 
 /* 敌人 AI 状态。IDLE → (听到枪声 / 看见玩家) → CHASE → ATTACK → DEAD；
  * 受击短暂进入 PAIN，死亡先播 DYING 动画再转 DEAD。 */
@@ -332,20 +327,22 @@ typedef struct LandmarkDef {
 typedef struct Atmosphere {
     float ambientSky[3];
     float ambientGround[3];
+    float keyDir[3];          /* 指向主光方向的方向光（冷色“天窗/月光”补光，给背光面塑形） */
+    float keyColor[3];
     float fogColor[3];
     float fogStart, fogEnd, fogDensity, exposure;
 } Atmosphere;
 
 /* 道具模板（JSON → 每次重新开局实例化到 g_props[]） */
 typedef struct PropDef {
-    int kind;             /* 0 = block 自定义固定物，1 = crate，2 = barrel，3 = bench */
+    int type;             /* g_propTypes[] 下标（来自关卡 JSON 的 type 名） */
     Vector3 pos, size;
     int material;         /* LevelMaterial 下标 */
     bool solid, round;
     Color tint;
     float hp;
     int mat;              /* PROP_MAT_* */
-    int loot;             /* LOOT_*（0 无） */
+    int lootTable;        /* g_lootTables[] 下标，-1 无 */
 } PropDef;
 typedef struct PickupDef { PickupKind kind; Vector3 pos; } PickupDef;
 typedef struct EnemySpawnDef { EnemyType type; Vector3 pos; float yawDeg; } EnemySpawnDef;
@@ -378,7 +375,7 @@ typedef struct Prop {
     float hp;             /* 剩余耐久：>0 可破坏，0 已销毁，<0 不可破坏 */
     float maxHp;          /* 最大耐久（HUD / 进度条 / 测试用，0 表示不可破坏） */
     unsigned char mat;    /* PROP_MAT_*：受击特效与碎屑颜色分类 */
-    int loot;             /* 掉落表编号（LOOT_*，0 无掉落），在 Level_OnPropDestroyed 里查表 */
+    int lootTable;        /* g_lootTables[] 下标（-1 无掉落），在 Level_OnPropDestroyed 里查表 */
     float shake;          /* 受击抖动计时（纯视觉，World_DrawProps 按此偏移 XZ） */
 } Prop;
 
@@ -430,7 +427,7 @@ typedef struct DevMode {
     bool oneShot;          /* 一击必杀 */
     bool allSigils;        /* 万能圣印（无需集齐即可开铁闸；并屏蔽圣印拾取） */
     bool unlocked;         /* 本次会话解锁过全部武器（用于 HUD 标记） */
-    bool unlockedWeapons[3];
+ bool unlockedWeapons[MAX_WEAPONS];
 } DevMode;
 
 /* 开发者面板的选项编号（与 dev.c 的 s_options[] 顺序一致）。 */
@@ -519,9 +516,9 @@ typedef struct Player {
     bool dead;
 
     int weapon;           /* 当前武器槽位 0 手枪 / 1 霰弹枪 / 2 冲锋枪 */
-    bool owned[3];        /* 本局是否拥有该武器（新开局重置） */
-    int mag[3];           /* 弹匣内子弹 */
-    int reserve[3];       /* 备弹 */
+ bool owned[MAX_WEAPONS];        /* 本局是否拥有该武器（新开局重置） */
+ int mag[MAX_WEAPONS];           /* 弹匣内子弹 */
+ int reserve[MAX_WEAPONS];       /* 备弹 */
     float fireCooldown;   /* 距下次可开火的冷却 */
     float reloadTimer;    /* 装填剩余时间（冲锋枪 / 手枪整匣装；霰弹枪逐发装） */
     bool reloading;
@@ -553,7 +550,7 @@ typedef struct Player {
     float pumpTimer;      /* 霰弹枪上膛计时（SFX_SHELL） */
     float sprintBlend;    /* 冲刺姿态混合（0..1，武器下沉 + 视野变化） */
     float landImpact;     /* 落地冲击强度（残余镜头抖动） */
-    float weaponHistory[3];         /* 各武器槽切换历史（HUD 切换动画用） */
+ float weaponHistory[MAX_WEAPONS];         /* 各武器槽切换历史（HUD 切换动画用） */
     float hitAge;         /* 距离上次命中的秒数 */
     float healthEcho;     /* HUD 血条"残影"（延迟下降，突出刚损失的生命） */
     float armorEcho;
@@ -567,25 +564,132 @@ typedef struct Player {
     ShotFeedback shot;
 } Player;
 
-/* 武器静态定义表（player.c 顶部的 g_weaponDefs[3]）。 */
+/* 武器定义：全部字段由 resources/defs/weapons.json 加载（下标 = 槽位）。
+ * 引擎只认识字段的通用含义；viewProfile 选择引擎内置的三套持枪动作档案
+ * （pistol / shotgun / smg），新武器可复用任一档案并给出自己的贴图与锚点。 */
 typedef struct WeaponDef {
-    const char *nameCN;   /* 中文名（HUD 显示） */
-    const char *nameEN;   /* 英文名（标题 / 说明） */
-    int magSize;          /* 弹匣容量 */
-    int maxReserve;       /* 备弹上限 */
-    int pellets;          /* 每次开火弹丸数（手枪 1 / 霰弹 8 / 冲锋枪 1） */
-    float damage;         /* 单发（单弹丸）基础伤害 */
-    float spreadDeg;      /* 基础散布（度） */
-    float fireDelay;      /* 射击间隔（秒） */
-    float reloadTime;     /* 装填 / 逐发装填间隔（秒） */
-    bool autoFire;        /* 是否全自动（仅冲锋枪） */
-    float range;          /* 最大射程（米） */
-    float recoilPitch;    /* 每发后坐上偏（度） */
-    float recoilYaw;      /* 每发水平后坐（度，随机正负） */
-    SfxId sound;          /* 开火音效 */
-    int viewTex;          /* g_texView 索引（= 槽位号） */
-    float headMult;       /* 爆头伤害倍率 */
+    char id[24];
+    char nameCN[32];
+    char nameEN[32];
+    int magSize, maxReserve, pellets;
+    float damage, spreadDeg, fireDelay, reloadTime;
+    bool autoFire;
+    float range, recoilPitch, recoilYaw, headMult;
+    SfxId sound;
+    int viewProfile;          /* 0 = pistol, 1 = shotgun, 2 = smg */
+    Texture2D texIdle, texFire, texFireB, texUI;
+    bool hasFireB;
+    float anchorX, anchorY;
+    float muzzleIdleX, muzzleIdleY;
+    float muzzleFireX, muzzleFireY;
+    float muzzleFireBX, muzzleFireBY;
+    float flashSize;
+    float muzzleTime, muzzlePower, shake, muzzleSize, muzzleLight, aimSpread, pumpTime;
+    float viewKick, fovKick, noiseRadius, fireVolume, impactVolume, comboTime;
+    float kickX, kickY, roll, equipRoll, reloadDrop;
+    float gunOffset[3];
+    float reticleGap, reticleSpread, reticleArm;
+    Color reticleColor;
 } WeaponDef;
+extern WeaponDef g_weaponDefs[MAX_WEAPONS];
+extern int g_weaponCount;
+
+/* 敌人原型（resources/defs/enemies.json）：属性 / 图集 / 掉落表 / 表现开关。
+ * boss 与 painSound 等是引擎解释的通用特性，不再按名字或固定下标特判。 */
+typedef struct EnemyDef {
+    char id[32];
+    char nameCN[32];
+    float hp, speed, scale, attackRange, sightRange, damage;
+    float cooldown, aimTime, shotInterval, spreadDeg, alertVol;
+    int burst, score;
+    bool boss;
+    float tint[3];
+    float muzzleColor[3];
+    SfxId alertSfx;
+    float alertPitch, shotPitch, deathPitch;
+    bool painSound;
+    float staggerNormal, staggerHead;
+    char deathMessageKey[32];
+    float deathMessageColor[3];
+    int lootTable;
+    Texture2D tex;
+} EnemyDef;
+extern EnemyDef g_enemyDefs[MAX_ENEMY_TYPES];
+extern int g_enemyTypeCount;
+
+/* 拾取物原型：effect 是引擎内置的通用效果类型（治疗 / 护甲 / 弹药 / 武器 / 遗物计数）。 */
+typedef enum PickupEffect {
+    PICKUP_EFFECT_HEALTH = 0, PICKUP_EFFECT_ARMOR, PICKUP_EFFECT_AMMO,
+    PICKUP_EFFECT_WEAPON, PICKUP_EFFECT_SIGIL
+} PickupEffect;
+typedef struct PickupTypeDef {
+    char id[24];
+    char name[32];
+    int effect;
+    float amount;
+    int weaponIndex;          /* effect=ammo / weapon 时指向武器槽位 */
+    int reserveMin;           /* effect=weapon：拾取后至少保证的备弹 */
+    char texturePath[64];
+    Texture2D tex;
+    float size, radius, bobAmp, bobSpeed;
+    bool pulse;
+    Color tint;
+    char messageKey[32];
+    SfxId sound;
+    float volume;
+    float msgColor[3];
+} PickupTypeDef;
+extern PickupTypeDef g_pickupTypes[MAX_PICKUP_TYPES];
+extern int g_pickupTypeCount;
+
+/* 道具原型：关卡只写 type + 位置 +（可选）size；属性在 resources/defs/props.json。 */
+typedef struct PropTypeDef {
+    char id[24];
+    int shape;                /* 0 = box, 1 = cylinder */
+    char materialName[32];
+    float size[3];
+    float tint[3];
+    bool solid;
+    float hp;                 /* >0 可破坏 */
+    int damageClass;          /* PROP_MAT_STONE / WOOD / METAL */
+    int lootTable;            /* -1 无 */
+    int material;             /* 解析关卡时按 materialName 绑定到材质下标 */
+} PropTypeDef;
+extern PropTypeDef g_propTypes[MAX_PROP_TYPES];
+extern int g_propTypeCount;
+
+/* 掉落表：weight>0 的条目按权重抽取一条；weight==0 的条目全部掉落。 */
+typedef struct LootEntry {
+    int weight;
+    bool always;
+    int pickup;
+    bool conditional;
+    int ifOwnedWeapon;
+    int thenPickup;
+    int elsePickup;
+    float offset[3];
+} LootEntry;
+typedef struct LootTable {
+    char id[24];
+    int count;
+    LootEntry entries[MAX_LOOT_ENTRIES];
+} LootTable;
+extern LootTable g_lootTables[MAX_LOOT_TABLES];
+extern int g_lootTableCount;
+
+/* 玩法规则 / 开局配置 / 目标提示（resources/defs/rules.json）。 */
+typedef struct ContentRules {
+    float maxHealth, maxArmor, startHealth, startArmor, startPitch;
+    char relicName[32];
+    char relicShort[32];
+    int relicRequired;
+    int gateRequiresRelics;
+    int startWeapon;
+    int startLoadoutCount;
+    struct { int weapon; int mag; int reserve; } startLoadout[MAX_WEAPONS];
+    char allRelicsMessageKey[40];
+} ContentRules;
+extern ContentRules g_rules;
 
 /* 敌人运行时状态（enemy.c）。位置同样以脚底中心为准。 */
 typedef struct Enemy {
@@ -621,8 +725,6 @@ typedef struct Enemy {
     int walkFrame;
 } Enemy;
 
-extern const WeaponDef g_weaponDefs[3];
-
 /* ------------------------------------------------------------------------- */
 /* 跨模块共享的全局变量（定义在各自所属的 .c 中）                              */
 /* ------------------------------------------------------------------------- */
@@ -647,13 +749,7 @@ extern Message g_messages[MAX_MESSAGES];    /* fx.c */
 
 extern Texture2D g_texWorld[TEX_COUNT];      /* 21 张世界贴图（按 WorldTexId 索引） */
 extern Texture2D g_texNormal[TEX_COUNT];     /* 由上面每张漫反射贴图的亮度生成的法线贴图 */
-extern Texture2D g_texEnemyGuard;            /* 守卫精灵图集（多行多列，Enemy_GetFrame 选格） */
-extern Texture2D g_texEnemyElite;            /* 精锐 / 审判官精灵图集 */
 extern Texture2D g_texSky;                   /* 天空全景（旧版户外场景遗留，当前室内居多） */
-extern Texture2D g_texView[3];               /* 第一人称武器待机帧 */
-extern Texture2D g_texViewFire[3];           /* 第一人称武器开火帧（冲锋枪为 A 帧） */
-extern Texture2D g_texViewB[3];              /* 额外开火帧：仅槽位 2（冲锋枪 B 帧）有效 */
-extern Texture2D g_texPickup[PICKUP_KIND_COUNT];
 extern Texture2D g_texBanner;                /* 大厅旗帜（可被子弹穿透的装饰） */
 extern Texture2D g_texFlame;                 /* 火焰 billboard */
 extern Texture2D g_texTorch;                 /* 壁挂火把托架 */
@@ -665,7 +761,6 @@ extern Texture2D g_texBloodSplat;            /* 血花贴图 */
 extern Texture2D g_texSmoke;                 /* 烟雾 */
 extern Texture2D g_texCrosshair;             /* 准星贴图（实际准星多为代码绘制，贴图备用） */
 extern Texture2D g_texIcon[ICON_COUNT];
-extern Texture2D g_texWeaponUI[3];           /* HUD 武器图标 */
 /* 像素 UI 套件：Dark Dwellers GUI（CC0, tiopalada） */
 extern Texture2D g_texUiPanelA, g_texUiPanelC, g_texUiPanelE;     /* 9-slice 面板 */
 extern Texture2D g_texUiBtnA, g_texUiBtnC, g_texUiBtnD, g_texUiBtnE; /* 按钮四态 */
@@ -706,6 +801,27 @@ void Assets_SetCursorVisible(bool visible);
 /* 播放音效：PlaySfx 固定音高；PlaySfxPitch 带随机音高（脚步 / 破碎 / 受击等） */
 void Assets_PlaySfx(SfxId id, float volume);
 void Assets_PlaySfxPitch(SfxId id, float volume, float pitch);
+
+/* ------------------------------------------------------------------------- */
+/* content.c —— 内容包加载（入口 resources/game.json）：把“游戏设定”与引擎机制分离 */
+/* ------------------------------------------------------------------------- */
+
+/* 读取资源清单并加载武器 / 敌人 / 拾取物 / 道具原型 / 掉落表 / 规则 / 文案。
+ * 必须在 Assets_Load 最前面调用（它还会加载武器视图、敌人与拾取物贴图）。 */
+int Content_Load(const char *manifestPath);
+void Content_Unload(void);
+const char *Content_LevelPath(void);
+/* 文案：Loc_Get 取模板（缺失时返回 key 本身）；Loc_Fmt 用成对的 "{name}", value ... 替换占位符，
+ * 以 NULL 结束。返回值指向轮转的静态缓冲区。 */
+const char *Loc_Get(const char *key);
+const char *Loc_Fmt(const char *key, ...);
+int Content_FindWeapon(const char *id);
+int Content_FindEnemy(const char *id);
+int Content_FindPickup(const char *id);
+int Content_FindPropType(const char *id);
+int Content_FindLootTable(const char *id);
+/* 按 rules.json 的 objectives 规则计算当前目标文案（Game_ObjectiveText 内部调用）。 */
+const char *Content_ObjectiveText(void);
 
 /* ------------------------------------------------------------------------- */
 /* world.c —— 数据驱动关卡加载、3D 碰撞与高度、射线、动态门、寻路、动态光照、网格 */
@@ -853,7 +969,8 @@ void Level_ResetDynamic(void);                          /* 清空动态对象（
 void Level_ReloadLayoutAndSpawn(void);
 /* 道具被打碎时按 p->loot 查掉落表，在 at 处生成补给（木箱 / 油桶 / 长椅各有表） */
 void Level_OnPropDestroyed(const Prop *p, Vector3 at);
-const char *Level_PickupTexPath(PickupKind kind);       /* 拾取物贴图路径（assets.c 加载用） */
+/* 通用加权掉落表（g_lootTables[]）：weight>0 抽一项、weight==0 必掉、支持条件与偏移。 */
+void Level_DropLootTable(int tableIdx, Vector3 pos);
 
 /* ------------------------------------------------------------------------- */
 /* player.c —— 玩家移动 / 武器 / 拾取 / 交互 / 第一人称绘制                      */

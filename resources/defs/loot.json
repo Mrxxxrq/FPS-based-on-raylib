@@ -1,0 +1,41 @@
+{
+  "comment": "加权掉落表：权重满 100 的按一次 rand()%100 取一项；没有 weight 的条目全部掉落。（未命中任何条目 = 不掉落）",
+  "tables": {
+    "crate": [
+      { "weight": 28, "pickup": "ammo_bullets" },
+      { "weight": 18, "pickup": "health_s" },
+      { "weight": 16, "pickup": { "ifOwnedWeapon": "shotgun", "then": "ammo_shells", "else": "ammo_bullets" } },
+      { "weight": 16, "pickup": { "ifOwnedWeapon": "smg", "then": "ammo_smg", "else": "health_s" } },
+      { "weight": 13, "pickup": "armor" },
+      { "weight": 9, "pickup": "health_l" }
+    ],
+    "barrel": [
+      { "weight": 42, "pickup": "ammo_bullets" },
+      { "weight": 30, "pickup": "health_s" },
+      { "weight": 28, "pickup": "armor" }
+    ],
+    "bench": [
+      { "weight": 55, "pickup": "armor" },
+      { "weight": 45, "pickup": "health_l" }
+    ],
+    "drops_guard": [
+      { "weight": 13, "pickup": "ammo_bullets" },
+      { "weight": 11, "pickup": "health_s" },
+      { "weight": 6, "pickup": "ammo_shells" },
+      { "weight": 6, "pickup": "armor" },
+      { "weight": 64, "pickup": null }
+    ],
+    "drops_elite": [
+      { "weight": 20, "pickup": "armor" },
+      { "weight": 20, "pickup": "health_l" },
+      { "weight": 18, "pickup": "ammo_smg" },
+      { "weight": 10, "pickup": "ammo_shells" },
+      { "weight": 32, "pickup": null }
+    ],
+    "drops_inquisitor": [
+      { "pickup": "health_l", "offset": [0.7, 0.0, 0.0] },
+      { "pickup": "armor", "offset": [-0.7, 0.0, 0.0] },
+      { "pickup": "ammo_smg", "offset": [0.0, 0.0, 0.7] }
+    ]
+  }
+}
