@@ -1,0 +1,122 @@
+[
+  {
+    "file": "fire_wood.wav",
+    "format": "PCM s16le / WAV",
+    "sample_rate": 48000,
+    "channels": 2,
+    "frames": 8064,
+    "duration_ms": 168.0,
+    "sample_peak_dBFS": -4.65,
+    "rms_dBFS_unweighted_stereo": -21.47,
+    "power_wavg_peak_normalized_dBFS": -16.82,
+    "approx_K_weighted_power_dBFS": 18.17,
+    "p10_envelope_ms": 9.08,
+    "p90_envelope_ms": 42.52,
+    "samples_at_full_scale": 0,
+    "first_sample_pcm": [
+      0,
+      0
+    ],
+    "last_sample_pcm": [
+      0,
+      0
+    ],
+    "sha256": "2287053c4ee368e58e8eddd4ae2053731ab01439bcf3275ccae353774aaf14df"
+  },
+  {
+    "file": "fire_stone.wav",
+    "format": "PCM s16le / WAV",
+    "sample_rate": 48000,
+    "channels": 2,
+    "frames": 9792,
+    "duration_ms": 204.0,
+    "sample_peak_dBFS": -5.15,
+    "rms_dBFS_unweighted_stereo": -23.73,
+    "power_wavg_peak_normalized_dBFS": -18.59,
+    "approx_K_weighted_power_dBFS": 23.18,
+    "p10_envelope_ms": 7.77,
+    "p90_envelope_ms": 44.94,
+    "samples_at_full_scale": 0,
+    "first_sample_pcm": [
+      0,
+      0
+    ],
+    "last_sample_pcm": [
+      0,
+      0
+    ],
+    "sha256": "501368169c51fe39578d764fcb77bb271bb87c85f1b66e6d39ac0733975c6643"
+  },
+  {
+    "file": "fire_hit.wav",
+    "format": "PCM s16le / WAV",
+    "sample_rate": 48000,
+    "channels": 2,
+    "frames": 9024,
+    "duration_ms": 188.0,
+    "sample_peak_dBFS": -6.65,
+    "rms_dBFS_unweighted_stereo": -24.35,
+    "power_wavg_peak_normalized_dBFS": -17.71,
+    "approx_K_weighted_power_dBFS": 12.74,
+    "p10_envelope_ms": 6.19,
+    "p90_envelope_ms": 39.98,
+    "samples_at_full_scale": 0,
+    "first_sample_pcm": [
+      0,
+      0
+    ],
+    "last_sample_pcm": [
+      0,
+      0
+    ],
+    "sha256": "8fc8d97eb4035becb801926a363709cebea72682334332edaf93c461bf45cdd1"
+  },
+  {
+    "file": "fire_kill.wav",
+    "format": "PCM s16le / WAV",
+    "sample_rate": 48000,
+    "channels": 2,
+    "frames": 11568,
+    "duration_ms": 241.0,
+    "sample_peak_dBFS": -3.75,
+    "rms_dBFS_unweighted_stereo": -18.2,
+    "power_wavg_peak_normalized_dBFS": -14.46,
+    "approx_K_weighted_power_dBFS": 30.1,
+    "p10_envelope_ms": 9.27,
+    "p90_envelope_ms": 67.79,
+    "samples_at_full_scale": 0,
+    "first_sample_pcm": [
+      0,
+      0
+    ],
+    "last_sample_pcm": [
+      0,
+      0
+    ],
+    "sha256": "d56644a280af71d1c8b3c054375e0816d67842b5cb1631fb4f71b3ec59972b61"
+  },
+  {
+    "file": "shell.wav",
+    "format": "PCM s16le / WAV",
+    "sample_rate": 48000,
+    "channels": 2,
+    "frames": 6816,
+    "duration_ms": 142.0,
+    "sample_peak_dBFS": -6.2,
+    "rms_dBFS_unweighted_stereo": -24.36,
+    "power_wavg_peak_normalized_dBFS": -18.16,
+    "approx_K_weighted_power_dBFS": -21.51,
+    "p10_envelope_ms": 2.19,
+    "p90_envelope_ms": 30.15,
+    "samples_at_full_scale": 0,
+    "first_sample_pcm": [
+      0,
+      0
+    ],
+    "last_sample_pcm": [
+      0,
+      0
+    ],
+    "sha256": "33e50d2f502c7534a26293007b42327928af307975fb32908fe73c6ce1057d12"
+  }
+]

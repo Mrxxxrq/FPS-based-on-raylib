@@ -1,0 +1,522 @@
+#include "game.h"
+#include "rlgl.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+float g_spriteViewYaw = 0.0f;
+
+static Mesh s_skyMesh;
+static Material s_skyMat;
+static Camera3D s_cam;
+
+static const float FOG_COLOR[3] = { 0.040f, 0.047f, 0.088f };
+static const float FOG_START = 8.0f;
+static const float FOG_END = 46.0f;
+static const float FOG_DENSITY = 0.88f;
+
+bool Game_IsPlaying(void)
+{
+    return g_game.state == STATE_PLAYING;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Sky cylinder (panorama)                                                   */
+/* ------------------------------------------------------------------------- */
+static void BuildSkyMesh(void)
+{
+    const int seg = 36;
+    const float R = 78.0f, yBot = -8.0f, yTop = 30.0f;
+    memset(&s_skyMesh, 0, sizeof(s_skyMesh));
+    s_skyMesh.vertexCount = seg * 6;
+    s_skyMesh.triangleCount = seg * 2;
+    s_skyMesh.vertices = (float *)MemAlloc(sizeof(float) * 3 * s_skyMesh.vertexCount);
+    s_skyMesh.texcoords = (float *)MemAlloc(sizeof(float) * 2 * s_skyMesh.vertexCount);
+    s_skyMesh.colors = (unsigned char *)MemAlloc(sizeof(unsigned char) * 4 * s_skyMesh.vertexCount);
+    int vi = 0;
+    for (int i = 0; i < seg; i++) {
+        float a0 = (float)i / (float)seg * TAU;
+        float a1 = (float)(i + 1) / (float)seg * TAU;
+        float u0 = (float)i / (float)seg + 0.23f;
+        float u1 = (float)(i + 1) / (float)seg + 0.23f;
+        Vector3 b0 = { sinf(a0) * R, yBot, cosf(a0) * R };
+        Vector3 b1 = { sinf(a1) * R, yBot, cosf(a1) * R };
+        Vector3 t0 = { b0.x, yTop, b0.z };
+        Vector3 t1 = { b1.x, yTop, b1.z };
+        Vector3 vtx[6] = { b0, b1, t1, b0, t1, t0 };
+        float uv[6][2] = { { u0, 1.0f }, { u1, 1.0f }, { u1, 0.0f }, { u0, 1.0f }, { u1, 0.0f }, { u0, 0.0f } };
+        for (int k = 0; k < 6; k++) {
+            s_skyMesh.vertices[vi * 3 + 0] = vtx[k].x;
+            s_skyMesh.vertices[vi * 3 + 1] = vtx[k].y;
+            s_skyMesh.vertices[vi * 3 + 2] = vtx[k].z;
+            s_skyMesh.texcoords[vi * 2 + 0] = uv[k][0];
+            s_skyMesh.texcoords[vi * 2 + 1] = uv[k][1];
+            s_skyMesh.colors[vi * 4 + 0] = 255;
+            s_skyMesh.colors[vi * 4 + 1] = 255;
+            s_skyMesh.colors[vi * 4 + 2] = 255;
+            s_skyMesh.colors[vi * 4 + 3] = 255;
+            vi++;
+        }
+    }
+    UploadMesh(&s_skyMesh, false);
+}
+
+void Render_Init(void)
+{
+    BuildSkyMesh();
+    s_skyMat = LoadMaterialDefault();
+    s_skyMat.shader = g_worldShader;
+    s_skyMat.maps[MATERIAL_MAP_DIFFUSE].texture = g_texSky;
+    s_skyMat.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+    g_quadMat.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+}
+
+void Render_Shutdown(void)
+{
+    /* Only release the mesh here: UnloadMaterial() would also unload the
+     * diffuse texture (g_texSky), which is owned and freed by assets.c. */
+    UnloadMesh(s_skyMesh);
+}
+
+static void DrawSky(Vector3 camPos)
+{
+    float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float zero = 0.0f;
+    SetShaderValue(g_worldShader, g_locTint, white, SHADER_UNIFORM_VEC4);
+    SetShaderValue(g_worldShader, g_locFogDensity, &zero, SHADER_UNIFORM_FLOAT);
+    Matrix m = MatrixTranslate(camPos.x, 0.0f, camPos.z);
+    rlDisableBackfaceCulling();
+    DrawMesh(s_skyMesh, s_skyMat, m);
+    rlEnableBackfaceCulling();
+    float dens = FOG_DENSITY;
+    SetShaderValue(g_worldShader, g_locFogDensity, &dens, SHADER_UNIFORM_FLOAT);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Billboards                                                                */
+/* ------------------------------------------------------------------------- */
+static void DrawBillboardCut(Texture2D tex, Vector4 uv, Vector3 pos, float w, float h, Color tint, float cut)
+{
+    Vector3 toCam = { s_cam.position.x - pos.x, 0.0f, s_cam.position.z - pos.z };
+    if (fabsf(toCam.x) < 1e-5f && fabsf(toCam.z) < 1e-5f) toCam.z = 1.0f;
+    float yaw = atan2f(toCam.x, toCam.z);
+    Matrix mat = MatrixMultiply(MatrixMultiply(MatrixScale(w, h, 1.0f), MatrixRotateY(yaw)),
+                                MatrixTranslate(pos.x, pos.y, pos.z));
+    float t[4] = { tint.r / 255.0f, tint.g / 255.0f, tint.b / 255.0f, 1.0f };
+    float u[4] = { uv.x, uv.y, uv.z, uv.w };
+    SetShaderValue(g_spriteShader, g_sprLocTint, t, SHADER_UNIFORM_VEC4);
+    SetShaderValue(g_spriteShader, g_sprLocUvRect, u, SHADER_UNIFORM_VEC4);
+    SetShaderValue(g_spriteShader, g_sprLocAlphaCut, &cut, SHADER_UNIFORM_FLOAT);
+    g_quadMat.maps[MATERIAL_MAP_DIFFUSE].texture = tex;
+    DrawMesh(g_quadMesh, g_quadMat, mat);
+}
+
+void Render_DrawBillboard(Texture2D tex, Vector4 uv, Vector3 pos, float w, float h, Color tint)
+{
+    DrawBillboardCut(tex, uv, pos, w, h, tint, 0.45f);
+}
+
+/* ------------------------------------------------------------------------- */
+/* World sprites: torches, flames, banners, portal                           */
+/* ------------------------------------------------------------------------- */
+static void DrawLevelSprites(void)
+{
+    float t = g_game.time;
+
+    /* Banners hung on the Great Hall's north wall. */
+    static const Vector3 banners[2] = {
+        { 14.1f * CELL, 1.90f, 17.0f * CELL + 0.16f },
+        { 25.9f * CELL, 1.90f, 17.0f * CELL + 0.16f }
+    };
+    for (int i = 0; i < 2; i++) {
+        float sway = sinf(t * 1.3f + (float)i * 1.7f) * 0.03f;
+        DrawBillboardCut(g_texBanner, (Vector4){ 0, 0, 1, 1 }, banners[i], 0.74f, 1.48f,
+                         (Color){ 214, 204, 196, 255 }, 0.4f);
+        (void)sway;
+    }
+
+    /* Portal in the Obsidian Shrine. */
+    {
+        float pulse = 0.5f + 0.5f * sinf(t * 2.3f);
+        Vector3 pp = { 20.0f * CELL, 0.03f, 4.40f * CELL };
+        float w = 1.72f + 0.06f * pulse;
+        float h = 2.30f + 0.08f * pulse;
+        Color pt = { 255, (unsigned char)(208 + 40 * pulse), (unsigned char)(236 + 19 * pulse), 255 };
+        DrawBillboardCut(g_texPortal, (Vector4){ 0, 0, 1, 1 }, pp, w, h, pt, 0.16f);
+        BeginBlendMode(BLEND_ADDITIVE);
+        float glow = 0.30f + 0.25f * pulse;
+        Color gt = { (unsigned char)(70 * glow), (unsigned char)(96 * glow), (unsigned char)(150 * glow), 255 };
+        DrawBillboardCut(g_texPortal, (Vector4){ 0, 0, 1, 1 }, pp, w * 1.06f, h * 1.05f, gt, 0.16f);
+        EndBlendMode();
+    }
+
+    /* Torches, braziers and their animated flames. */
+    for (int i = 0; i < g_torchCount; i++) {
+        Torch *tc = &g_torches[i];
+        float sc = tc->scale;
+        if (!tc->brazier) {
+            DrawBillboardCut(g_texTorch, (Vector4){ 0, 0, 1, 1 }, tc->pos,
+                             0.46f * sc, 0.92f * sc, (Color){ 235, 228, 220, 255 }, 0.4f);
+        }
+        int frame = ((int)(t * 11.0f + tc->seed * 3.1f)) & 3;
+        Vector4 fuv = { frame * 0.25f, 0.0f, 0.25f, 1.0f };
+        float flick = 1.0f + 0.06f * sinf(t * 13.0f + tc->seed * 2.3f) + 0.04f * sinf(t * 7.3f + tc->seed);
+        float fw, fh, fy;
+        if (tc->brazier) {
+            fw = 0.70f * sc * flick;
+            fh = 1.04f * sc * flick;
+            fy = tc->light.pos.y - fh * 0.58f;
+        } else {
+            fw = 0.36f * sc * flick;
+            fh = 0.54f * sc * flick;
+            fy = tc->light.pos.y - fh * 0.50f;
+        }
+        Vector3 fp = { tc->pos.x, fy, tc->pos.z };
+        DrawBillboardCut(g_texFlame, fuv, fp, fw, fh, (Color){ 255, 250, 240, 255 }, 0.22f);
+        BeginBlendMode(BLEND_ADDITIVE);
+        Color gt = { 34, 18, 6, 255 };
+        DrawBillboardCut(g_texFlame, fuv, fp, fw * 1.12f, fh * 1.06f, gt, 0.22f);
+        EndBlendMode();
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Enemies + player weapons (billboard sprites)                              */
+/* ------------------------------------------------------------------------- */
+static void DrawEnemies(void)
+{
+    int order[MAX_ENEMIES];
+    float dist2[MAX_ENEMIES];
+    int n = 0;
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        Enemy *e = &g_enemies[i];
+        if (!e->active) continue;
+        float dx = e->pos.x - s_cam.position.x, dz = e->pos.z - s_cam.position.z;
+        order[n] = i;
+        dist2[n] = dx * dx + dz * dz;
+        n++;
+    }
+    /* insertion sort: far to near */
+    for (int a = 1; a < n; a++) {
+        int oi = order[a];
+        float od = dist2[a];
+        int b = a - 1;
+        while (b >= 0 && dist2[b] < od) {
+            order[b + 1] = order[b];
+            dist2[b + 1] = dist2[b];
+            b--;
+        }
+        order[b + 1] = oi;
+        dist2[b + 1] = od;
+    }
+
+    for (int k = 0; k < n; k++) {
+        Enemy *e = &g_enemies[order[k]];
+        int row = 0, col = 0;
+        Enemy_GetFrame(e, &row, &col);
+        Vector4 uv = { col / 8.0f, row / 7.0f, 1.0f / 8.0f, 1.0f / 7.0f };
+        float sc = e->scale;
+        float size = 2.40f * sc;
+        Color tint = WHITE;
+        if (e->hurtFlash > 0.0f) {
+            float kk = Clamp(e->hurtFlash / 0.14f, 0.0f, 1.0f);
+            tint = (Color){ 255, (unsigned char)(255 - 120 * kk), (unsigned char)(255 - 120 * kk), 255 };
+        }
+        if (e->type == ENEMY_INQUISITOR) {
+            tint = (Color){ 235, 225, 235, 255 };
+        }
+        Vector3 base = { e->pos.x, e->pos.y, e->pos.z };
+        DrawBillboardCut(Enemy_GetTexture(e->type), uv, base, size, size, tint, 0.5f);
+
+        if (e->muzzleTimer > 0.0f && e->state != EST_DEAD && e->state != EST_DYING) {
+            float f = 0.62f * sc;
+            Vector3 fw = { sinf(e->facingYaw), 0.0f, -cosf(e->facingYaw) };
+            Vector3 mp = {
+                e->pos.x + fw.x * 0.46f * sc,
+                e->pos.y + e->height * 0.64f - f * 0.5f,
+                e->pos.z + fw.z * 0.46f * sc
+            };
+            Color fc = (e->type == ENEMY_INQUISITOR) ? (Color){ 255, 150, 90, 255 } : (Color){ 255, 226, 160, 255 };
+            BeginBlendMode(BLEND_ADDITIVE);
+            DrawBillboardCut(g_texMuzzle, (Vector4){ 0, 0, 1, 1 }, mp, f, f, fc, 0.18f);
+            EndBlendMode();
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* HUD helpers                                                               */
+/* ------------------------------------------------------------------------- */
+static void DrawTextAligned(Font font, const char *text, float x, float y, float size, float spacing, Color color, int align)
+{
+    Vector2 sz = MeasureTextEx(font, text, size, spacing);
+    if (align == 1) x -= sz.x * 0.5f;
+    else if (align == 2) x -= sz.x;
+    Color sh = { 0, 0, 0, (unsigned char)(color.a * 190 / 255) };
+    DrawTextEx(font, text, (Vector2){ x + 2.0f, y + 2.0f }, size, spacing, sh);
+    DrawTextEx(font, text, (Vector2){ x, y }, size, spacing, color);
+}
+
+static void DrawReloadBar(void)
+{
+    Player *p = &g_player;
+    if (!p->reloading) return;
+    const WeaponDef *d = &g_weaponDefs[p->weapon];
+    float t = 1.0f - p->reloadTimer / d->reloadTime;
+    t = Clamp(t, 0.0f, 1.0f);
+    float cx = SCREEN_W * 0.5f;
+    DrawRectangle((int)cx - 64, 466, 128, 12, (Color){ 8, 8, 14, 205 });
+    DrawRectangle((int)cx - 61, 469, 122, 6, (Color){ 40, 34, 30, 255 });
+    DrawRectangle((int)cx - 61, 469, (int)(122.0f * t), 6, (Color){ 238, 190, 108, 255 });
+    DrawTextAligned(g_fontHud, "装填中…", cx, 484.0f, 24.0f, 1.0f, (Color){ 240, 222, 184, 255 }, 1);
+}
+
+static void DrawHud(void)
+{
+    Player *p = &g_player;
+    const float T = g_game.time;
+    const float cx = SCREEN_W * 0.5f;
+    const float cy = SCREEN_H * 0.5f;
+    char buf[96], buf2[96];
+
+    /* ---- bottom status panel ---- */
+    DrawRectangle(0, 689, SCREEN_W, 111, (Color){ 9, 9, 15, 230 });
+    DrawRectangle(0, 685, SCREEN_W, 4, (Color){ 104, 88, 62, 255 });
+    DrawRectangle(0, 685, SCREEN_W, 1, (Color){ 168, 140, 92, 255 });
+
+    /* health */
+    Color hpCol = (Color){ 230, 232, 214, 255 };
+    if (p->health <= 50.0f) hpCol = (Color){ 246, 196, 96, 255 };
+    if (p->health <= 25.0f) {
+        float pulse = 0.68f + 0.32f * sinf(T * 9.0f);
+        hpCol = (Color){ (unsigned char)(228 + 27 * pulse), (unsigned char)(58 * pulse), (unsigned char)(48 * pulse), 255 };
+    }
+    DrawTexturePro(g_texIcon[ICON_HEALTH], (Rectangle){ 0, 0, 64, 64 }, (Rectangle){ 34, 714, 62, 62 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+    snprintf(buf, sizeof(buf), "%d", (int)ceilf(p->health - 0.01f));
+    DrawTextAligned(g_fontBig, buf, 106.0f, 720.0f, 46.0f, 1.0f, hpCol, 0);
+    DrawTextAligned(g_fontHud, "生命", 108.0f, 770.0f, 20.0f, 1.5f, (Color){ 160, 152, 140, 255 }, 0);
+
+    /* armor */
+    Color arCol = p->armor > 0.5f ? (Color){ 158, 202, 244, 255 } : (Color){ 110, 110, 120, 255 };
+    DrawTexturePro(g_texIcon[ICON_ARMOR], (Rectangle){ 0, 0, 64, 64 }, (Rectangle){ 228, 714, 62, 62 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+    snprintf(buf, sizeof(buf), "%d", (int)ceilf(p->armor - 0.01f));
+    DrawTextAligned(g_fontBig, buf, 300.0f, 720.0f, 46.0f, 1.0f, arCol, 0);
+    DrawTextAligned(g_fontHud, "护甲", 302.0f, 770.0f, 20.0f, 1.5f, (Color){ 160, 152, 140, 255 }, 0);
+
+    /* ammo + weapon */
+    int w = p->weapon;
+    const WeaponDef *wd = &g_weaponDefs[w];
+    DrawTexturePro(g_texWeaponUI[w], (Rectangle){ 0, 0, 112, 56 }, (Rectangle){ 428, 706, 140, 70 }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+    Color magCol = (Color){ 238, 232, 212, 255 };
+    if (p->mag[w] == 0) magCol = (Color){ 248, 92, 72, 255 };
+    else if (p->mag[w] <= wd->magSize / 4) magCol = (Color){ 246, 186, 92, 255 };
+    snprintf(buf, sizeof(buf), "%d", p->mag[w]);
+    DrawTextAligned(g_fontBig, buf, 600.0f, 720.0f, 46.0f, 1.0f, magCol, 0);
+    Vector2 msz = MeasureTextEx(g_fontBig, buf, 46.0f, 1.0f);
+    snprintf(buf2, sizeof(buf2), "/ %d", p->reserve[w]);
+    DrawTextAligned(g_fontHud, buf2, 600.0f + msz.x + 12.0f, 742.0f, 28.0f, 1.0f, (Color){ 186, 178, 164, 255 }, 0);
+    DrawTextAligned(g_fontHud, wd->nameCN, 602.0f, 770.0f, 20.0f, 2.0f, (Color){ 196, 174, 130, 255 }, 0);
+
+    /* sigils (right side of the panel) */
+    for (int i = 0; i < 3; i++) {
+        Color c = (i < p->sigils) ? WHITE : (Color){ 96, 94, 108, 120 };
+        DrawTexturePro(g_texIcon[ICON_SIGIL], (Rectangle){ 0, 0, 64, 64 },
+                       (Rectangle){ 952.0f + i * 50.0f, 716.0f, 48.0f, 48.0f }, (Vector2){ 0, 0 }, 0.0f, c);
+    }
+    snprintf(buf, sizeof(buf), "圣印 %d/3", p->sigils);
+    DrawTextAligned(g_fontHud, buf, 1110.0f, 724.0f, 26.0f, 1.0f,
+                    p->sigils >= 3 ? (Color){ 255, 216, 136, 255 } : (Color){ 200, 192, 224, 255 }, 0);
+
+    /* ---- top-left: zone name ---- */
+    const char *zone = World_ZoneName(p->pos);
+    DrawTextAligned(g_fontHeading, zone, 28.0f, 16.0f, 38.0f, 2.0f, (Color){ 236, 222, 194, 255 }, 0);
+
+    /* ---- top-right: kills + timer ---- */
+    snprintf(buf, sizeof(buf), "击杀 %d / %d", g_game.kills, g_game.totalEnemies);
+    DrawTextAligned(g_fontHud, buf, (float)SCREEN_W - 28.0f, 20.0f, 26.0f, 1.0f, (Color){ 232, 222, 200, 255 }, 2);
+    Game_FormatTime(g_game.playTime, buf2, sizeof(buf2));
+    snprintf(buf, sizeof(buf), "用时 %s", buf2);
+    DrawTextAligned(g_fontHud, buf, (float)SCREEN_W - 28.0f, 52.0f, 24.0f, 1.0f, (Color){ 196, 186, 170, 255 }, 2);
+
+    /* ---- objective (bottom centre above the panel) ---- */
+    {
+        const char *obj = Game_ObjectiveText();
+        Vector2 osz = MeasureTextEx(g_fontHud, obj, 24.0f, 1.0f);
+        float ox = cx - osz.x * 0.5f;
+        float oy = 644.0f;
+        DrawRectangle((int)ox - 20, (int)oy - 5, (int)osz.x + 40, 36, (Color){ 8, 8, 14, 150 });
+        DrawRectangle((int)ox - 20, (int)oy - 5, 3, 36, (Color){ 180, 146, 86, 255 });
+        DrawTextAligned(g_fontHud, obj, cx, oy, 24.0f, 1.0f, (Color){ 226, 208, 166, 255 }, 1);
+    }
+
+    /* Reticle, hitmarker, streaks, and weapon lighting are drawn after post FX. */
+    DrawReloadBar();
+    {
+        char devBuf[160] = "开发者";
+        if (g_dev.invulnerable) strncat(devBuf, " · 生命不减", sizeof(devBuf) - strlen(devBuf) - 1);
+        if (g_dev.infiniteAmmo) strncat(devBuf, " · 无限弹药", sizeof(devBuf) - strlen(devBuf) - 1);
+        if (g_dev.oneShot) strncat(devBuf, " · 一击必杀", sizeof(devBuf) - strlen(devBuf) - 1);
+        if (g_dev.allSigils) strncat(devBuf, " · 万能圣印", sizeof(devBuf) - strlen(devBuf) - 1);
+        if (g_dev.unlocked) strncat(devBuf, " · 全武器", sizeof(devBuf) - strlen(devBuf) - 1);
+        if (g_dev.invulnerable || g_dev.infiniteAmmo || g_dev.oneShot || g_dev.allSigils || g_dev.unlocked) {
+            Vector2 dv = MeasureTextEx(g_fontHud, devBuf, 19.0f, 1.0f);
+            DrawTextAligned(g_fontHud, devBuf, cx - dv.x * 0.5f, 14.0f, 19.0f, 1.0f, (Color){ 148, 213, 190, 215 }, 0);
+        }
+    }
+    if (g_dev.infiniteAmmo) DrawTextAligned(g_fontHud, "∞", 411.0f, 713.0f, 37.0f, 1.0f, (Color){ 164, 223, 197, 255 }, 0);
+
+    /* ---- interaction prompt ---- */
+    const char *prompt = Player_CurrentInteractPrompt();
+    if (prompt[0] != 0) {
+        bool locked = (p->interactKind == 2);
+        Vector2 psz = MeasureTextEx(g_fontHud, prompt, 27.0f, 1.0f);
+        float pw = psz.x + 52.0f, ph = 46.0f;
+        float px = cx - pw * 0.5f, py = 438.0f;
+        Color border = locked ? (Color){ 140, 96, 78, 235 } : (Color){ 226, 186, 110, 245 };
+        DrawRectangleRounded((Rectangle){ px - 3, py - 3, pw + 6, ph + 6 }, 0.25f, 6, (Color){ border.r, border.g, border.b, 150 });
+        DrawRectangleRounded((Rectangle){ px, py, pw, ph }, 0.25f, 6, (Color){ 10, 10, 17, 215 });
+        DrawTextAligned(g_fontHud, prompt, cx, py + 9.0f, 27.0f, 1.0f,
+                        locked ? (Color){ 226, 160, 128, 255 } : (Color){ 250, 232, 190, 255 }, 1);
+    }
+
+    /* ---- floating messages ---- */
+    FX_DrawMessages();
+}
+
+/* ------------------------------------------------------------------------- */
+/* Cameras                                                                   */
+/* ------------------------------------------------------------------------- */
+static Camera3D TitleCamera(void)
+{
+    float t = g_game.time;
+    Camera3D cam;
+    memset(&cam, 0, sizeof(cam));
+    cam.position = (Vector3){
+        20.0f * CELL + sinf(t * 0.13f) * 1.7f,
+        2.55f + sinf(t * 0.31f) * 0.16f,
+        31.4f * CELL + cosf(t * 0.11f) * 0.5f
+    };
+    cam.target = (Vector3){ 20.0f * CELL + sinf(t * 0.09f) * 0.9f, 3.15f, 23.0f * CELL };
+    cam.up = (Vector3){ 0.0f, 1.0f, 0.0f };
+    cam.fovy = 60.0f;
+    cam.projection = CAMERA_PERSPECTIVE;
+    return cam;
+}
+
+Camera3D TitleCameraForFx(void)
+{
+    return TitleCamera();
+}
+
+/* ------------------------------------------------------------------------- */
+/* Frame                                                                     */
+/* ------------------------------------------------------------------------- */
+void Render_Frame(void)
+{
+    Player *p = &g_player;
+    GameState st = g_game.state;
+    Camera3D cam;
+
+    if (st == STATE_TITLE || st == STATE_HELP) {
+        cam = TitleCamera();
+    } else if (st == STATE_DEAD) {
+        cam = Player_GetCamera();
+        cam.position.y = p->pos.y + 0.42f;
+        Vector3 d = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+        cam.target = (Vector3){ cam.position.x + d.x, cam.position.y + d.y * 0.55f - 0.05f, cam.position.z + d.z };
+        cam.fovy = 60.0f;
+    } else {
+        cam = Player_GetCamera();
+    }
+    s_cam = cam;
+    g_spriteViewYaw = atan2f(cam.target.x - cam.position.x, -(cam.target.z - cam.position.z));
+
+    /* ---- shader uniforms shared by the whole scene ---- */
+    float fogCol[3] = { FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2] };
+    float fStart = FOG_START, fEnd = FOG_END, fDens = FOG_DENSITY;
+    SetShaderValue(g_worldShader, g_locFogColor, fogCol, SHADER_UNIFORM_VEC3);
+    SetShaderValue(g_worldShader, g_locFogStart, &fStart, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_worldShader, g_locFogEnd, &fEnd, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_worldShader, g_locFogDensity, &fDens, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_spriteShader, g_sprLocFogColor, fogCol, SHADER_UNIFORM_VEC3);
+    SetShaderValue(g_spriteShader, g_sprLocFogStart, &fStart, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_spriteShader, g_sprLocFogEnd, &fEnd, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_spriteShader, g_sprLocFogDensity, &fDens, SHADER_UNIFORM_FLOAT);
+    float one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    SetShaderValue(g_spriteShader, g_sprLocTint, one, SHADER_UNIFORM_VEC4);
+    float uvFull[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    SetShaderValue(g_spriteShader, g_sprLocUvRect, uvFull, SHADER_UNIFORM_VEC4);
+    float cutDef = 0.45f;
+    SetShaderValue(g_spriteShader, g_sprLocAlphaCut, &cutDef, SHADER_UNIFORM_FLOAT);
+
+    /* ---- 3D scene into the low-res target ---- */
+    BeginTextureMode(g_target);
+    ClearBackground((Color){ 9, 8, 22, 255 });   /* matches the panorama's upper sky */
+    BeginMode3D(s_cam);
+    DrawSky(s_cam.position);
+    World_DrawBatches();
+    World_DrawProps();
+    DrawLevelSprites();
+    DrawEnemies();
+    Pickup_DrawAll(s_cam, s_cam.position, g_game.time);
+    /* Textured bullet-hole decals are depth-tested against the world. */
+    FX_DrawImpacts();
+    EndMode3D();
+    BeginMode3D(s_cam);
+    FX_DrawTracers();
+    EndMode3D();
+    if (st == STATE_PLAYING || st == STATE_PAUSED) FX_DrawParticles(s_cam);
+    EndTextureMode();
+
+    /* ---- post-processing to the window ---- */
+    float ptime = g_game.time;
+    float dmg = Clamp(p->hurtFlash, 0.0f, 1.0f);
+    float low = 0.0f;
+    if (st == STATE_PLAYING || st == STATE_PAUSED) {
+        if (p->health < 35.0f) low = (1.0f - p->health / 35.0f) * (0.62f + 0.16f * sinf(g_game.time * 5.5f));
+    }
+    if (st == STATE_DEAD) { dmg = 0.55f; low = 0.85f; }
+    float muzzle = 0.0f;
+    if (st == STATE_PLAYING && p->muzzleTimer > 0.0f) {
+        float mlen = p->weapon == 1 ? 0.125f : (p->weapon == 0 ? 0.085f : 0.065f);
+        float mstr = p->weapon == 1 ? 0.80f : (p->weapon == 0 ? 0.58f : 0.40f);
+        muzzle = Clamp(p->muzzleTimer / mlen, 0.0f, 1.0f) * mstr;
+    }
+    if (st == STATE_PLAYING && p->reloading && p->reloadTimer < 0.1f) muzzle = 0.20f * (p->reloadTimer / 0.1f);
+
+    SetShaderValue(g_postShader, g_postTime, &ptime, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_postShader, g_postDamage, &dmg, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_postShader, g_postLowHealth, &low, SHADER_UNIFORM_FLOAT);
+    if (st == STATE_PLAYING) {
+        if (p->shot.kill > .005f) dmg = p->shot.kill * .18f;
+        if (p->shot.hitStrength > .01f && !p->shot.killed) low = p->shot.hitStrength * .112f;
+        if (p->reloading) muzzle = 0.0f;
+    }
+    SetShaderValue(g_postShader, g_postMuzzle, &muzzle, SHADER_UNIFORM_FLOAT);
+
+    BeginShaderMode(g_postShader);
+    DrawTexturePro(g_target.texture,
+                   (Rectangle){ 0.0f, 0.0f, (float)RENDER_W, -(float)RENDER_H },
+                   (Rectangle){ 0.0f, 0.0f, (float)SCREEN_W, (float)SCREEN_H },
+                   (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
+    EndShaderMode();
+
+    /* ---- first-person weapon sits above the world but below the HUD ---- */
+    if ((st == STATE_PLAYING || st == STATE_PAUSED) && !g_devUI.open && !p->dead && p->equipPhase > 0.015f) {
+        Player_DrawViewModel();
+    }
+    /* ---- HUD overlay (pause draws its own clean overlay in game.c) ---- */
+    if (st == STATE_PLAYING) {
+        DrawHud();
+    }
+    Render_DrawViewModelLayer();
+}
+
+/* Reticle, hit marker and streak badges sit on the final window, above the
+ * HUD panel, so they stay readable regardless of the viewmodel pose. */
+void Render_DrawViewModelLayer(void)
+{
+    if (!g_devUI.open) {
+        Player_DrawShotFeedback();
+    }
+}
