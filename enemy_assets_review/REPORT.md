@@ -2,6 +2,8 @@
 
 > 调研日期：2026-12-27。本轮**只搜集 / 下载 / 实机渲染预览，没有修改 `src/`、`resources/` 或任何游戏数据，也没有把素材接入游戏**。
 > 所有候选文件都在 `enemy_assets_review/` 下；预览图是用本项目自己的 `bin/Release/raylib.lib`（raylib 6.5-dev）实际加载 GLB、应用骨骼动画后用 `DrawModel` 渲染的，不是素材站宣传图。
+>
+> **后续（同日）：用户已确认“肯定要僵尸”，选择本报告的方案 B（vinish.dev Zombie 系列，CC BY 4.0）。正式接入已完成**：`resources/models/enemies/{walker,rotten,runner,bloated,brute}.glb`、`src/enemy3d.c`、6 个原型 / 18 个出生点、三种攻击（melee/slam/spit），详见根 `README.md` 的 v2.4 段与 `resources/DEVELOPMENT_NOTES.md`。本报告保留为素材评审存档。
 
 ## 0. 先说结论
 
@@ -184,6 +186,7 @@
   - 重编译：`gcc -O2 -std=c17 -DPLATFORM_DESKTOP -DGRAPHICS_API_OPENGL_33 -D_WIN32 -Ibuild/external/raylib-master/src enemy_assets_review/tools/preview_raylib.c bin/Release/raylib.lib -lwinmm -lgdi32 -lopengl32 -o bin/Release/preview_raylib.exe`
 - `make_sheets.py`：定义各 sheet 的 clip / 时间点 / 标题，调用上面的 exe 并用 Pillow 拼图。用法：`python enemy_assets_review/tools/make_sheets.py k_warrior v_walker`（无参数渲染全部）。
 - `glb_jpeg_to_png.py`：把 Vinish GLB 的内嵌 JPEG 转成 PNG 并重写 GLB（预览 / 后续集成用）。
+- `bench_raylib.c`：独立的小基准（本机 `bin/Release/bench_raylib.exe`），测 `UpdateModelAnimation` 在 1 / 4 / 8 / 12 个实例时的 CPU 蒙皮耗时；v2.4 接入时用它 + autoshot 真实帧循环确认 18 只可稳 60fps（16.75ms/帧带 VSync）。
 
 **复现提示**：`preview_raylib.exe` 放在 `bin/Release/` 下时能初始化 GL；放在 `enemy_assets_review/tools/` 下运行时 GLFW 报 65544，原因未深究（与素材无关）。所有预览图由该 exe 实际渲染，未做手工修图（仅用 Pillow 裁剪 / 拼图 / 加文字标题）。
 

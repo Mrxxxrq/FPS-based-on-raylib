@@ -45,7 +45,7 @@
 - 道具（木箱、油桶、石柱、长椅、火盆座…）继续共享单位立方体 / 圆柱网格，`prop.fs` 三向投影 UV + 同一套实时光照 + 法线映射。
 - 保留原有的 640×400 低分辨率 + `post.fs`（抖动 / 扫描线 / 暗角 / 受伤 / 低血 / 枪口闪光）复古输出管线；像素风 UI 与中文字体不变。
 
-渲染一帧的顺序：`Render_Frame` → `World_SetupShader(world/prop)` → 3D 目标：`DrawSky` → `World_DrawBatches` → `World_DrawDoors` → `World_DrawGroundShadows` → `World_DrawProps` → 场景精灵 / 敌人 / 拾取物 / 贴花 → `post.fs` → 第一人称武器 → HUD。
+渲染一帧的顺序：`Render_Frame` → `World_SetupShader(world/prop)` → 3D 目标：`DrawSky` → `World_DrawBatches` → `World_DrawDoors` → `World_DrawGroundShadows` → `World_DrawProps` → 场景精灵（旗帜 / 传送门 / 火焰）→ **`Enemy3D_DrawAll`（3D 蒙皮僵尸）→ `Enemy_DrawProjectiles`（酸液弹）** → 拾取物 / 贴花 → `post.fs` → 第一人称武器 → HUD。
 
 ### 3. 引擎与内容包分离
 
@@ -55,7 +55,7 @@
 resources/game.json                 入口清单
  ├─ levels/obsidian_keep.json       关卡几何 / 门 / 光源 / 摆放 / 区域 / 地标 / 大气
  ├─ defs/weapons.json               武器：名称、弹匣、伤害、散布、后坐力、爆头倍率、开火音效、持枪贴图与锚点、准星参数…
- ├─ defs/enemies.json               敌人原型：生命、速度、射程、点射、伤害、得分、图集、音效、boss 特性、掉落表…
+ ├─ defs/enemies.json               敌人原型：生命、速度、碰撞、3D 模型路径、5 条状态动画 clip 名、攻击类型（melee/slam/spit）与参数、音效、boss 特性、掉落表…
  ├─ defs/pickups.json               拾取物：治疗 / 护甲 / 弹药 / 武器 / 遗物计数效果、贴图、浮动脉冲、提示与音效…
  ├─ defs/props.json                 道具原型：形状、材质、尺寸、色调、耐久、受击材质、掉落表…
  ├─ defs/loot.json                  加权掉落表（支持 ifOwnedWeapon 条件与 offset）
@@ -65,7 +65,7 @@ resources/game.json                 入口清单
 ```
 
 - **武器**按数组顺序映射到槽位；`viewProfile` 选择引擎内置的持枪动作档案（`pistol` / `shotgun` / `smg`），贴图、锚点、枪口偏移、后坐位移、准星参数逐把配置。数字键 1–8 与滚轮切换按 `weaponCount` 工作。
-- **敌人**按 `enemies.json` 顺序成为原型下标；`boss / painSound / stagger / tint / muzzleColor / deathMessageKey` 等是通用字段，不再有 `ENEMY_INQUISITOR` 之类的代码特判。
+- **敌人**按 `enemies.json` 顺序成为原型下标；v2.4 起是 3D 蒙皮僵尸（`models/enemies/*.glb`，来源 / CC BY 4.0 署名见 `models/enemies/SOURCES.md`），`boss / painSound / stagger* / tint / attackType / model / anims / hitTime / slamRadius / projectileSpeed / deathMessageKey` 等全是通用字段，没有任何按名字的特判。
 - **拾取物**的 `effect` 是五种通用效果（`health / armor / ammo / weapon / sigil`），提示模板与颜色在原型里；引擎的拾取规则解释器不写死具体物品。
 - **道具**的关卡实例只引用 `defs/props.json` 的 `type`；`lootTable` 引用 `defs/loot.json` 的表名。
 - **规则**：`rules.json` 的 `relicRequired / gateRequiresRelics / startLoadout / startWeapon / objectives[]` 驱动开局、铁闸解锁、目标条（`Game_ObjectiveText` 现在只是 `Content_ObjectiveText` 的薄包装）。
@@ -80,7 +80,7 @@ resources/game.json                 入口清单
   - 走下较高的道具（木箱 / 长椅）时不被边缘卡住，而是水平移出、保持高度并由重力接管下落（`LEDGE TEST: movedAll=1 wouldFall=1`）。
 - **跳跃 / 道具碰撞**：`World_StandY` 把实心道具顶部纳入落脚面 → 跳上军械库工作台（`benchTop=0.86`）等实心道具能正常站住，不再沉入模型内部；`World_CeilingHit` 补上头部上升时的底面（顶头）碰撞。实心道具 / 盒体 / 门的侧面、顶面、底面现在使用同一套通用查询。
 - **火盆不再是可穿过的布景**：`brazier_base` 原型改为 solid，碰撞体延伸到火盆碗口（约 1.25 m），可挡人、挡子弹、进入寻路；新增暖色 `brazier_stone` 材质并修正了 `tint > 1` 写入 `unsigned char` 时溢出成蓝色的底层颜色 bug，火盆现在有接地阴影。**注意：v2.1 时火盆 / 油桶的“悬空”尚未修好——那是圆柱网格 pivot 用错导致的渲染问题，见下面的 v2.2。** 壁挂火把仍是装饰性的贴墙精灵（不参与碰撞）。
-- **3D 模型资产导入接口（已就绪，当前未导入任何模型）**：新增 [src/assets3d.h](src/assets3d.h) / [src/assets3d.c](src/assets3d.c) 与 [resources/defs/models.json](resources/defs/models.json)。基于 `resource_dir.h` 的 `resources/` 根目录约定做路径归一化与安全校验（拒绝绝对路径、盘符、`..`、不支持扩展名、缺失文件），支持 raylib 6.5 可读的 **`.glb / .gltf / .obj / .iqm / .m3d / .vox`**（推荐自包含贴图的 `.glb`；FBX / DAE / STL 先转换）。`Assets3D_LoadManifest / ValidatePath / Load / Draw` 负责注册表、懒加载、包围盒与绘制；在 `props.json` 给原型写 `"model": "<id>"` 即可用导入模型替换道具外观，碰撞仍由通用道具 `solid/shape/size` 负责（失败自动回退到内置方块 / 圆柱）。接口边界见 [CONTENT_GUIDE.md](resources/CONTENT_GUIDE.md)：导入模型暂由 raylib 自带材质绘制，接入世界实时光照与网格级碰撞是导入真实素材时的下一步。
+- **3D 模型资产导入接口（道具用静态模型；当前 `models.json` 为空）**：新增 [src/assets3d.h](src/assets3d.h) / [src/assets3d.c](src/assets3d.c) 与 [resources/defs/models.json](resources/defs/models.json)。基于 `resource_dir.h` 的 `resources/` 根目录约定做路径归一化与安全校验（拒绝绝对路径、盘符、`..`、不支持扩展名、缺失文件），支持 raylib 6.5 可读的 **`.glb / .gltf / .obj / .iqm / .m3d / .vox`**（推荐自包含贴图的 `.glb`；FBX / DAE / STL 先转换）。`Assets3D_LoadManifest / ValidatePath / Load / Draw` 负责注册表、懒加载、包围盒与绘制；在 `props.json` 给原型写 `"model": "<id>"` 即可用导入模型替换道具外观，碰撞仍由通用道具 `solid/shape/size` 负责（失败自动回退到内置方块 / 圆柱）。接口边界见 [CONTENT_GUIDE.md](resources/CONTENT_GUIDE.md)：导入模型暂由 raylib 自带材质绘制，接入世界实时光照与网格级碰撞是导入真实素材时的下一步。**v2.4 的僵尸敌人模型不走这个注册表**（它们带骨骼动画，由 `enemy3d.c` 通过 `enemies.json → model` 直接加载，见 v2.4 段）。
 
 ![大厅火盆近景（v2.1：实心石材火盆落地、带接地阴影，可挡人挡子弹）](docs/screenshots/brazier.png)
 
@@ -99,19 +99,45 @@ resources/game.json                 入口清单
 反馈是“角色走得太慢，没有 Doom 的爽感；伤害低；开枪要有画面抖动，霰弹 > 冲锋枪 > 手枪”。这一轮只动手感，不动地图 / 敌人 / 掉落；数值全部在内容包里：
 
 - **移动（`rules.json → movement{}`，v2.3 起数据驱动，原先硬编码在 `player.c`）**：水平（X/Z）步行 **3.5 → 4.8 m/s**、冲刺 **5.6 → 7.6 m/s**、蹲行 **2.1 → 2.8 m/s**；竖直（Y）起跳初速度 **5.3 → 6.2 m/s**（跳跃高度约 0.94 → 1.28 m）；地面加速 16 → 18、空中加速 4.5 → 6.0（起步、停步、空中转向更跟手）；重力保持 15.0。脚步节拍改为以 `walkSpeed` 为基准，走快了脚步声不会成倍抽风；冲刺**仍然**会惊动 6.5 m 内的敌人，蹲行仍是静步。
-- **武器伤害上调（单颗弹丸）**：手枪 **22 → 32**、冲锋枪 **13 → 18**、霰弹 **11 → 16**（8 颗弹丸满命中 88 → 128，仍按距离衰减到 40%）。按躯干伤害粗算：守卫 48 HP 手枪 3 枪 → 2 枪（爆头仍 1 枪）、冲锋枪 4 → 3 枪；精锐 84 HP 手枪 4 → 3 枪；审判官 380 HP 手枪 18 → 12 枪。打木箱 / 油桶 / 长椅也同步变快。
+- **武器伤害上调（单颗弹丸）**：手枪 **22 → 32**、冲锋枪 **13 → 18**、霰弹 **11 → 16**（8 颗弹丸满命中 88 → 128，仍按距离衰减到 40%）。按躯干伤害粗算（v2.3 时还是旧守卫 / 精锐 / 审判官）：守卫 48 HP 手枪 3 枪 → 2 枪（爆头仍 1 枪）、冲锋枪 4 → 3 枪；精锐 84 HP 手枪 4 → 3 枪；审判官 380 HP 手枪 18 → 12 枪。打木箱 / 油桶 / 长椅也同步变快。
 - **开火画面抖动（v2.3 新增开火专用层）**：`Player.fireShake` 每枪注入 `weapons.json → shake`，以 `exp(-8·dt)` 快速衰减，与受伤 / 击杀 / 铁闸的通用 `shake` 分开累计、互不覆盖。展示相机 `Player_GetCamera` 把它映射成三轴高频转动（yaw 0.055 / pitch 0.045 / roll 0.020 rad 每单位）+ 相机 X/Y 小幅位移（0.010 / 0.014 m 每单位）；瞄准射线改用 `Player_GetAimCamera`（不含开火抖动），所以**画面在震、弹道不随机**。调参：手枪 **0.40**、冲锋枪 **0.44**、霰弹 **1.35**（原先 0.34 / 0.12 / 1.15，且混在通用抖动里），配合 8/s 的指数衰减：单发峰值镜头偏转约 **1.16° / 1.28° / 3.95°**；冲锋枪以 0.085 s 间隔连发时冲量叠到稳态约 **0.89**（持续约 2.6° 峰值的高频晃动）。因此实际抖动强度 **霰弹 > 冲锋枪（持续连发）> 手枪**。想更猛 / 更克制直接改 `weapons.json` 的 `shake` 或 `rules.json → movement{}`，无需重编译。
 - **回归**：`FEEL TEST: walk=4.80 sprint=7.60 crouch=2.80 jump=6.20 | damage pistol/smg/shotgun=32.0/18.0/16.0x8 | shotShake pistol=0.40 smg=0.44(steady 0.89) shotgun=1.35 | kickDeg=1.16/1.28/3.95 | order=1 aimPure=1 tuned=1`。测试通过真实 `Player_TestFire → FireWeapon` 开三枪读回 `fireShake`，并分别比较展示相机与瞄准相机：三把武器的画面都有抖动、且瞄准相机完全不受开火抖动影响、抖动顺序正确。
+
+## v2.4：3D 蒙皮僵尸、六种敌人与三种攻击
+
+素材方向选定“僵尸”后，敌人从 **8 方向 × 7 行像素图集 billboard** 整体换成 **3D 蒙皮僵尸**：模型来自 [vinish.dev Free Zombie 3D Models](https://vinish.dev/free-3d-models/zombies)（**CC BY 4.0**，署名见 [resources/models/enemies/SOURCES.md](resources/models/enemies/SOURCES.md)），共 5 个 GLB、6 个原型、18 个出生点。旧的 `enemy_guard.png` / `enemy_elite.png` 图集与 `Enemy_GetFrame` 选帧、以及全部“看守 / 精锐 / 审判官点射”代码已删除。
+
+| 原型（`enemies.json`） | 名称 | 模型 | 打法 | HP / 移速 / 伤害 / 冷却 |
+|---|---|---|---|---|
+| `walker` | 游荡行尸 | walker.glb | **近战挥击**（Attack，0.62s 结算，距离 1.9m） | 70 / 1.9 / 11 / 1.5s |
+| `rotten` | 腐烂行尸 | rotten.glb | 快速近战杂兵（Attack，0.60s） | 46 / 1.65 / 8 / 1.35s |
+| `runner` | 疾行尸 | runner.glb | **疾行撕咬**（Bite + 5.2 m/s 前冲，0.42s 结算） | 42 / 4.6 / 8 / 0.95s |
+| `bloated` | 喷吐尸 | bloated.glb | **远程喷吐酸液弹**（13m 射程，12.5 m/s，命中 / 落地溅射 1.9m） | 95 / 1.15 / 12 / 2.6s |
+| `brute` | 腐肉暴徒 | brute.glb | **砸地 AOE**（半径 3.0m，前摇 0.72s，可走位躲） | 260 / 1.45 / 24 / 2.1s |
+| `abomination` | 腐潮暴君（BOSS） | brute.glb ×1.65（3.42m 高） | **大范围砸地**（半径 4.3m） | 680 / 2.0 / 32 / 1.8s |
+
+出生点分布：古堡大厅 6、军械库 3、沉钟礼拜堂 5、圣所高台 4（含 BOSS），总数 **14 → 18**。
+
+- **每只僵尸是一套 66 根骨、6–9 万三角面、内嵌 PNG 贴图与 8 条动画的 GLB**：`Idle 4.0s / Walk 1.9s / Run 0.72s / Attack 1.4s / Bite 1.7s / Hit 0.9s / Death 3.0s / Scream 2.6s`。`enemies.json` 里用 `anims{idle,move,attack,hit,death}` 绑定 5 条状态动画；`model` 指向 `resources/models/enemies/*.glb`。`Scream` 暂保留未用。
+- **状态动画不再写死在图集里**：IDLE → `idle` 循环；CHASE 移动 → `move` 循环（走路 / 奔跑按原型指定），原地等冷却 → `idle`；ATTACK → `attack`（runner 为 `Bite`）；受击硬直 PAIN → `hit`（Hit clip 0.9s，受击时长由 `stagger{normal,head}` 决定；爆头必触发、单发 ≥ `staggerThreshold` 必触发，否则按 `staggerChance%` 概率）；死亡 DYING → `death` 3 秒倒地，随后 DEAD 定格尸体的最后一帧（尸体留在地上）。受击还会把模型 G/B 压暗做红闪。
+- **三种通用攻击**（`attackType`，全部数据驱动，不按敌人名字写分支）：`melee` 在 `hitTime` 判定面前 ±80°、距离 ≤ `attackRange+0.35m`、通视的玩家；`slam` 在面前 `slamRadius×0.35m` 落点造成 `slamRadius+0.25m` 范围伤害并扬尘；`spit` 生成酸液弹（`EnemyProjectile`，最多 32 枚，带 0.45×玩家速度提前量、±2° 散布；每帧对场景做线段射线 + 对玩家竖直圆柱求交，撞墙 / 撞人 / 落地后在命中点按 `splashRadius` 溅射：近心全额、边缘 65%；飞行时绿色粒子拖尾、三层球体渲染）。`staggerThreshold / staggerChance / lungeSpeed / slamRadius / projectileSpeed / splashRadius / attackAnimSpeed / moveAnimSpeed / hitAnimSpeed / hitTime` 都是 `enemies.json` 字段，改数值不重编译。
+- **实现**：新增 [src/enemy3d.c](src/enemy3d.c)（模型 / 动画加载、按状态选 clip、逐敌人 `UpdateModelAnimation` 蒙皮 + `DrawModelEx`），`enemy.c` 重写为上述状态机 + 酸液弹；`render.c` 删掉旧 `DrawEnemies` 精灵循环。raylib 6.5 的动画按 60fps 重采样（`frame = 秒×60`）、`UpdateModelAnimation` 是 CPU 蒙皮：本机实测 18 只全开的真实渲染循环平均 **16.75 ms/帧（带 VSync，稳定 60fps）**。
+- **模型贴图**：原 GLB 内嵌 JPEG，而随附 raylib 构建默认关闭 JPG 解码；已用 `enemy_assets_review/tools/glb_jpeg_to_png.py` 把 5 个 GLB 的内嵌贴图无损转为 PNG（几何 / 骨骼 / 权重 / 动画不动），生成 `resources/models/enemies/*.glb`。原始 JPEG 版本与调研报告保留在 [enemy_assets_review](enemy_assets_review/REPORT.md)。
+- **回归**：`ZOMBIE TEST` / `ZOMBIE MELEE TEST` / `ZOMBIE SLAM TEST` / `ZOMBIE SPIT TEST` / `ZOMBIE STATE TEST` / `ZOMBIE SHOOT TEST` 全部通过（日志见下）。新增两张实机截图：`shot_19_zombie_horde.png`（大厅尸群）与 `shot_20_bile_spit.png`（酸液弹飞行中）；`shot_09` 后撤机位以容纳 3.4m 的 BOSS。
+- **许可**：vinish.dev 的免费模型是 **CC BY 4.0**（可商用 / 可改 / 可分发，需署名）；README「素材与许可」与 `resources/models/enemies/SOURCES.md` 已加入逐模型署名行，`msg.boss_down` 文案改为「腐潮暴君倒下了！」（并刷新了字体字形表）。
+
+![古堡大厅的 3D 僵尸群（walker / rotten / runner / brute / bloated 正在逼近）](docs/screenshots/horde.png)
+![喷吐尸正在吐出酸液弹（绿色球体 + 拖尾尘雾）](docs/screenshots/bile.png)
 
 ## 玩法一览
 
 - **目标**：夜闯黑曜堡。从黑曜前庭沿走廊推开木门进入圆厅，在军械库、沉钟礼拜堂、大厅高台各取得一枚 **黑曜圣印**，再到大厅北侧沿石阶而上、在石阶顶按 `E` 升起铁闸，穿过铁闸踏上高台踏入「黑曜圣所」的传送门即通关。HUD 底部目标条随进度提示下一步。
-- **敌人**：守卫、精锐守卫与审判官（BOSS）共 14 名，分布在大厅、军械库、礼拜堂与圣所高台。会听枪声警觉、按 BFS 距离场寻路（寻路网格由几何自动反推）、有视线才停下点射；爆头有额外伤害倍率。高台上的审判官与精锐会沿楼梯追击。
+- **敌人**：v2.4 起是 **6 种 3D 蒙皮僵尸共 18 只**：游荡行尸 / 腐烂行尸（近战挥击）、疾行尸（高速前冲撕咬）、喷吐尸（远程酸液弹，命中 / 落地溅射 1.9m）、腐肉暴徒（3m 砸地 AOE）、腐潮暴君（BOSS，4.3m 大范围砸地、3.42m 高）。全带 Idle / 移动 / 攻击 / **受击 Hit** / 倒地 Death 状态动画；会听枪声警觉、按 BFS 距离场寻路、有视线才起手，受击会硬直（爆头 / 重击必触发）、被打断的攻击不结算；爆头有额外伤害倍率。高台僵尸会沿楼梯追击。素材来自 vinish.dev（CC BY 4.0）。
 - **武器**：手枪（开局自带）、霰弹枪（礼拜堂祭坛前）、冲锋枪（军械库西侧枪架）；各自拥有独立弹匣 / 备弹、后坐力、装填时间与第一人称视图模型。
 - **可破坏场景**：木箱（40 HP）、油桶（32 HP）、教堂长椅（70 HP）被子弹击中会震颤，打碎后溅出对应材质的碎片并在地上掉落补给；叠放的木箱底层被打碎时上层会落到地面。掉落表在 `defs/loot.json`。
 - **真实高差**：大厅中央是 0.22 m 矮台（石台 + 红毯）；穿过铁闸后是 12 级石阶通向 +2.8 m 的圣所高台；玩家可迈上 ≤0.36 m 的台阶，跳跃时按重力落地；敌人沿同一套地面查询行走。
 - **反馈**：命中顿帧、屏幕震动、FOV / 滚转冲击、枪口火球与星形闪光、旋转弹孔贴花（贴合真实法线）、血花 / 血雾、连击与爆头提示。
-- **音效**：按脚下材质（石 / 木 / 地毯）区分脚步；枪声、敌人枪声、警觉 / 受击 / 死亡、铁闸与木门均有独立音效。
+- **音效**：按脚下材质（石 / 木 / 地毯）区分脚步；枪声、僵尸低吼 / 受击 / 死亡 / 喷吐（复用了既有怪物音效并调低音高）、铁闸与木门均有独立音效。
 - **状态**：标题 → 游戏 → 暂停 / 帮助 / 阵亡 / 胜利；按击杀、命中率、用时与承伤结算得分。
 
 ### 操作
@@ -144,7 +170,7 @@ mingw32-make config=release_x64 FPS
 # 产物：bin/Release/FPS.exe
 ```
 
-`FPS.make` 已手工补入新增的 `src/json.c`、`src/content.c` 与 `src/assets3d.c` 的对象规则；`build/premake5.lua` 用通配符 `../src/**.c`，若用 premake 重新生成工程也会自动包含它们。
+`FPS.make` 已手工补入新增的 `src/json.c`、`src/content.c`、`src/assets3d.c` 与 `src/enemy3d.c` 的对象规则；`build/premake5.lua` 用通配符 `../src/**.c`，若用 premake 重新生成工程也会自动包含它们。
 
 **重新生成工程文件（Visual Studio / 可选）**
 
@@ -157,7 +183,7 @@ build-VisualStudio2022.bat :: 生成 build/ 下 .sln
 
 ## 自动回归与截图验收
 
-`src/autoshot.c` 仅在 `-DAUTOSHOT` 构建时链接：它走完整流程并截 18 张图到 `screenshots/shot_*.png`（含火盆近景 `shot_16_hall_brazier.png`、偏心视角的传送门 `shot_17_portal_fixed.png`、油桶贴地近景 `shot_18_grounded_barrel.png`），同时把断言写入日志。仓库带一个开发者脚本：
+`src/autoshot.c` 仅在 `-DAUTOSHOT` 构建时链接：它走完整流程并截 20 张图到 `screenshots/shot_*.png`（含大厅 3D 尸群 `shot_19_zombie_horde.png`、酸液弹飞行中的 `shot_20_bile_spit.png`，以及火盆 / 传送门 / 油桶近景 `shot_16..18`），同时把断言写入日志。仓库带一个开发者脚本：
 
 ```powershell
 powershell -File tools/run_autoshot.ps1
@@ -180,9 +206,17 @@ ASSET3D TEST: registered=0 rootOk=1 extRejected=1 traversalRejected=1 absoluteRe
 GROUND TEST: props=45 round=21 hovered=0 worstGap=0.0000
 PORTAL TEST: fixed=1 yawA=0.000 yawB=0.000 yawDeg=0.0 bannerStillBillboard=1 pos=(44.00,2.83,2.21) wallZ=2.20
 FEEL TEST: walk=4.80 sprint=7.60 crouch=2.80 jump=6.20 | damage pistol/smg/shotgun=32.0/18.0/16.0x8 | shotShake pistol=0.40 smg=0.44(steady 0.89) shotgun=1.35 | kickDeg=1.16/1.28/3.95 | order=1 aimPure=1 tuned=1
+ZOMBIE TEST: types=6 spawns=18 models=5 melee=3 slam=2 spit=1 boss=1 clipsOk=1 blocked=0 badY=0 ok=1
+ZOMBIE MELEE TEST: hit=1 t=0.65 dmg=11 whiff=1 ok=1
+ZOMBIE SLAM TEST: hit=1 t=0.75 dmg=24 dodge=1 ok=1
+ZOMBIE SPIT TEST: proj=1 max=1 spawnT=0.65 hit=1 hitT=1.22 dmg=12.0 ok=1
+ZOMBIE STATE TEST: pain=1 recover=1 dying=1 killCounted=1 deadHold=1 ok=1
+ZOMBIE SHOOT TEST: hpBefore=70 hpAfter=38 damageApplied=32 hit=1
 ```
 
 `HEIGHT TEST` 用 `World_MoveActor` 把探针从大厅沿楼梯走到坡面中段，验证地面高度连续上升到 2.04 m、坡面无阻挡、圣所平台顶面 2.80 m、BOSS 出生在平台上。`STEP TEST dais / stairs full` 改用玩家真实的 `World_TryStepMove` 全程直上直下（不跳）——矮台上下各 80 步、石阶到高台往返 260 步全部成功且终点高度正确。`PROP TEST / LEDGE TEST` 验证实心道具顶部可站立、火盆挡人挡子弹、走出工作台边缘不会被卡住而会下落。`ASSET3D TEST` 验证模型注册表为空、资源根正确、路径校验拒绝扩展名 / 越界 / 绝对路径 / 缺失文件；接口加载链路另用临时 OBJ 做过一次冒烟（日志 `Assets3D: loaded 'selftest' meshes=1 materials=1 triangles=12`），测试后已删除，仓库不附带模型。`GROUND TEST` 遍历全部 45 个道具，用与绘制时相同的网格包围盒核对“实际绘制底面 == 逻辑脚底 `pos.y`”（21 个圆柱道具在内，悬空数为 0）；`PORTAL TEST` 从两个相隔很远的相机位置询问传送门的绘制朝向，必须保持相同且等于 `yawDeg`，同时确认旗帜仍然是朝向相机的 billboard。`FEEL TEST` 检查 rules.json 的移动速度 / 起跳速度确实比上一版高、三把武器伤害确实上调、开火抖动冲量 `霰弹 > 冲锋枪 > 手枪` 且冲锋枪连发稳态值介于两者之间；最后验证三把武器开火后展示相机都真的发生偏转（`kickDeg`），而瞄准相机去掉开火抖动前后完全一致（`aimPure=1`）。
+
+v2.4 的僵尸回归全部是**真实行为**测试（放在全部截图之后，用 `Game_StartNew → Enemy_Spawn → Enemy_UpdateAll(1/60)` 步进，不依赖截图肉眼判断）：`ZOMBIE TEST` 校验 6 个原型 / 5 个 GLB / 5 条状态 clip 全部解析成功、18 个出生点都不卡墙且落在正确地面；`ZOMBIE MELEE TEST` 里 walker 在 1.6m 前 0.65s 命中 11 伤害，前摇期间退到 9.5m 外则挥空；`ZOMBIE SLAM TEST` 里 brute 造成 24 伤害，0.2s 时侧移 6m 可躲开；`ZOMBIE SPIT TEST` 里 bloated 0.65s 吐出酸液弹、飞行 0.57s 后命中 12 伤害；`ZOMBIE STATE TEST` 验证受击硬直（Hit clip / PAIN）→ 恢复 → 击杀计数 → Death 3.0s → 尸体定格；`ZOMBIE SHOOT TEST` 用真实 `Player_TestFire` 手枪命中 5m 外僵尸胸部扣 32。另在开发时用 18 只全开的真实渲染循环实测 120 帧平均 16.75 ms/帧（带 VSync，60fps）。
 
 ## 目录结构
 
@@ -198,7 +232,8 @@ FPS/
 │  ├─ level.c                  关卡实例化（道具、拾取物、敌人）与加权掉落表解释器
 │  ├─ assets.c                 世界贴图与法线贴图生成、字体、音效、着色器、后处理
 │  ├─ player.c                 移动 / 武器状态机 / 拾取 / 交互 / 视图模型 / 准星反馈
-│  ├─ enemy.c                  数据驱动敌人原型 + AI 状态机 / BFS / 视线 / 点射
+│  ├─ enemy.c                  v2.4 敌人 AI：状态机 / BFS / 三种攻击结算（melee/slam/spit）/ 酸液弹
+│  ├─ enemy3d.c                3D 僵尸模型 + 骨骼动画：加载 / 按状态选 clip / 蒙皮 / 绘制
 │  ├─ fx.c                     粒子、曳光、弹孔、血花、消息、拾取物
 │  ├─ render.c                 渲染管线：3D 场景 → 后处理 → HUD
 │  ├─ game.c                   状态机、菜单与覆盖层（文案来自 locale）
@@ -213,6 +248,7 @@ FPS/
 │  ├─ locale/zh-CN.json        界面与提示文案
 │  ├─ shaders/                 world / prop / sprite / post / shadow 着色器
 │  ├─ textures/ sprites/ ui/ sky/ fonts/ audio/ weapon/  美术与声音素材（见各 SOURCES.md）
+│  ├─ models/enemies/          5 个 3D 僵尸 GLB（vinish.dev，CC BY 4.0）+ SOURCES.md 署名
 │  ├─ CONTENT_GUIDE.md         内容格式、引擎边界与扩展指南
 │  ├─ DEVELOPMENT_GUIDE_v2.md  v2 架构、调用链、关键算法、踩坑与扩展方向
 │  ├─ DEVELOPMENT_GUIDE.md     v1 历史交接文档（已标注过时）
@@ -223,6 +259,7 @@ FPS/
 │  ├─ update_glyphs.py         从 C 字面量与 JSON 文案刷新 fonts/ui_glyphs.txt
 │  └─ run_autoshot.ps1         构建并运行截图回归
 ├─ docs/screenshots/           README 展示图（autoshot 当前输出）
+├─ enemy_assets_review/        v2.4 敌人素材调研存档（候选模型 / 实机预览 / REPORT.md / 工具）
 ├─ screenshots/                本地 F12 与回归输出（未纳入版本库）
 ├─ build/ bin/ obj/            premake 工程、raylib 源码与编译产物
 └─ Makefile / FPS.make / raylib.make / build-*.bat
@@ -230,7 +267,7 @@ FPS/
 
 ## 素材与许可
 
-全部素材均来自现成免费资源（CC0 为主，个别为 CC-BY 3.0 / OGA-BY / BSD-3-Clause / SIL OFL），只做裁剪、缩放、转码、透明通道整理或 9-slice 拉伸，**没有任何程序化绘制或 AI 生成内容**（运行时由亮度场推导的法线贴图是已有 1K 漫反射贴图的派生数据，不引入新素材）：
+全部素材均来自现成免费资源（CC0 为主，个别为 CC-BY 3.0 / CC BY 4.0 / OGA-BY / BSD-3-Clause / SIL OFL），只做裁剪、缩放、转码、透明通道整理或 9-slice 拉伸（运行时由亮度场推导的法线贴图是已有 1K 漫反射贴图的派生数据）。**v2.4 新增的 5 个 3D 僵尸模型来自 vinish.dev，许可为 CC BY 4.0，必须署名**——逐模型署名行、来源 URL 与修改说明见 [resources/models/enemies/SOURCES.md](resources/models/enemies/SOURCES.md)（仅将内嵌 JPEG 贴图无损重编码为 PNG，几何 / 骨骼 / 权重 / 动画未改）。
 
 | 来源 | 用途 | 许可 |
 |---|---|---|
@@ -238,11 +275,12 @@ FPS/
 | [Weathered Wood Door](https://opengameart.org/content/weathered-wood-door)（leeornet） | 木门 `door_wood.png`（实拍古木门，缩放转 PNG） | **CC-BY 3.0**（署名见 `resources/textures/SOURCES.md`） |
 | [Medieval Wooden Door](https://opengameart.org/content/medieval-wooden-door)（saroman） | 铁闸巨门 `door_gate.png`（实拍铁箍木门，裁切缩放并压暗） | **CC-BY 3.0**（署名见 `resources/textures/SOURCES.md`） |
 | [Gothic Window Tileset](https://opengameart.org/content/gothic-window-tileset)（shoehorn） | 礼拜堂北墙彩窗 `window_gothic.png` | CC0 |
+| [Free Zombie 3D Models](https://vinish.dev/free-3d-models/zombies)（vinish.dev） | 5 个 3D 蒙皮僵尸 `walker / rotten / runner / bloated / brute`（`resources/models/enemies/`，BOSS 复用 brute）；内嵌贴图 JPEG→PNG 重编码 | **CC BY 4.0** — 逐模型署名见 `resources/models/enemies/SOURCES.md` |
 | [Gunshot Sounds](https://opengameart.org/content/gunshot-sounds)（tabasco） | 手枪 / 霰弹枪 / 冲锋枪枪声 | CC0 |
 | [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library)（bart） | 敌人步枪声 | CC0 |
 | [100 CC0 SFX #2](https://opengameart.org/content/100-cc0-sfx-2)（rubberduck） | 木地板脚步、开门 / 铁闸、命中、拾取、切枪等界面音效 | CC0 |
 | [75 CC0 breaking / falling / hit SFX](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx)（rubberduck） | 木箱 / 油桶破碎、子弹打墙材质声 | CC0 |
-| [Monster Sound Effects Pack](https://opengameart.org/content/monster-sound-effects-pack)（ogrebane） | 敌人警觉 / 受击 / 死亡 / 审判官低吼 | CC0 |
+| [Monster Sound Effects Pack](https://opengameart.org/content/monster-sound-effects-pack)（ogrebane） | 僵尸低吼（警觉）/ 受击 / 死亡 / 暴君咆哮（沿用原敌人音效；`attackPitch` / `alertPitch` / `deathPitch` 在 `enemies.json` 逐原型调音高） | CC0 |
 | [Grunts of male death and pain](https://opengameart.org/content/grunts-male-death-and-pain)（thebardofblasphemy） | 玩家受伤声 | CC0 |
 | [Gun reload sounds](https://opengameart.org/content/gun-reload-sounds)（springyspringo） | 装填 / 霰弹枪上膛 | CC0 |
 | [Door Lock Sounds](https://opengameart.org/content/door-lock-sounds)（cough-e） | 木门开启 | CC0 |
@@ -265,6 +303,7 @@ FPS/
 - [raylib](https://github.com/raysan5/raylib) — 简单好用的游戏编程库（Mesh / Material / Shader / rlgl）
 - [raylib-quickstart](https://github.com/raylib-extras/raylib-quickstart) — 项目模板与 `resource_dir.h`
 - [ambientCG](https://ambientcg.com) — CC0 写实材质库
+- [vinish.dev](https://vinish.dev/free-3d-models/) — 3D 僵尸模型（CC BY 4.0；署名行见 `resources/models/enemies/SOURCES.md`）
 - [Freedoom](https://freedoom.github.io/) — 开源 Doom 风格素材
 - [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font) — 中文像素字体
 - OpenGameArt 与 Kenney 的素材作者们（tiopalada、congusbongus、musdasch、leftshoe18、TobiasM、tabasco、bart、rubberduck、ogrebane、thebardofblasphemy、springyspringo、cough-e、haeldb、swuing、ceberation、shoehorn 等）

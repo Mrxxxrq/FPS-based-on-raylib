@@ -100,6 +100,50 @@ static void ShotSim(int frames)
     g_player.fireCooldown = 0.0f;
 }
 
+/* ------------------------------------------------------------------------- */
+/* v2.4 zombie tests: sandbox helpers                                        */
+/* ------------------------------------------------------------------------- */
+/* Put the player at a world position (x,z) on the floor, facing yawDeg, with full
+ * health and no armor / shake / leftover input velocity. */
+static void ZombieTestPlayer(float x, float z, float yawDeg)
+{
+    Player *p = &g_player;
+    p->pos = (Vector3){ x, 0.0f, z };
+    bool found = false;
+    float gy = World_GroundY(x, z, 30.0f, &found);
+    if (found) p->pos.y = gy;
+    p->yaw = yawDeg * DEG2RAD;
+    p->pitch = 0.0f;
+    p->vx = p->vy = p->vz = 0.0f;
+    p->onGround = true;
+    p->crouch = false;
+    p->dead = false;
+    p->health = 100.0f;
+    p->armor = 0.0f;
+    p->hurtFlash = 0.0f;
+    p->shake = 0.0f;
+    p->fireShake = 0.0f;
+    p->stepOffsetY = 0.0f;
+    p->landKick = 0.0f;
+    p->fireCooldown = 0.0f;
+}
+
+/* Spawn one enemy (after Enemy_ResetAll) already aggroed: EST_CHASE, cooldown 0,
+ * facing yawDeg. Returns slot 0. */
+static Enemy *ZombieTestSpawn(const char *id, float x, float z, float yawDeg)
+{
+    int ti = Content_FindEnemy(id);
+    if (ti < 0) return NULL;
+    if (!Enemy_Spawn(ti, (Vector3){ x, 0.0f, z }, yawDeg)) return NULL;
+    Enemy *e = &g_enemies[0];
+    e->state = EST_CHASE;
+    e->fireCooldown = 0.0f;
+    e->actionTime = 0.0f;
+    e->attackHitDone = false;
+    e->moving = false;
+    return e;
+}
+
 /*
  * AutoShot_Run —— 自动回归主流程（14 个截图节点 + 4 组交互断言），由 main() 调用；
  * 函数返回后 main() 直接进入退出清理。所有断言结果只写日志（TraceLog INFO / 终端），
@@ -171,7 +215,9 @@ void AutoShot_Run(void)
     ShotRender(3, "shot_08_stairs.png");
 
     /* 09 - obsidian shrine beyond the stairs */
-    ShotPlace(19.5f, 6.4f, 0.0f, 0.0f);
+    /* v2.4: stand a bit further back on the plateau so the 3.4m boss (abomination) does not
+     * fill the whole frame; the horde + braziers + portal stay readable. */
+    ShotPlace(19.5f, 7.5f, 0.0f, 0.0f);
     g_player.weapon = 0;
     ShotSim(10);
     ShotRender(4, "shot_09_shrine.png");
@@ -196,9 +242,9 @@ void AutoShot_Run(void)
     g_game.stateTime = 2.0f;
     ShotRender(3, "shot_12_dead.png");
 
-    /* 13 - victory screen (14 enemies in the keep) */
-    g_game.kills = 14;
-    g_game.score = 4250;
+    /* 13 - victory screen (all 18 zombies in the keep) */
+    g_game.kills = g_game.totalEnemies;
+    g_game.score = 5200;
     g_game.playTime = 512.0f;
     g_game.shotsFired = 164;
     g_game.shotsHit = 101;
@@ -516,4 +562,172 @@ void AutoShot_Run(void)
      * cylinder mesh, so its base must rest on the floor (it used to hover 0.5*height). */
     ShotPlace(30.0f / CELL, 35.0f / CELL, 31.5f, -12.0f);
     ShotRender(3, "shot_18_grounded_barrel.png");
+
+    /* ===================================================================== */
+    /* v2.4: 3D zombies — roster, clips, spawn validity, attack behaviours    */
+    /* ===================================================================== */
+    Game_StartNew();
+    g_game.stateTime = 1.0f;
+    {
+        int types = g_enemyTypeCount, loaded = Enemy3D_LoadedModelCount();
+        int melee = 0, slam = 0, spit = 0, boss = 0, clipsOk = 1, missing = 0;
+        for (int i = 0; i < types; i++) {
+            const EnemyDef *d = &g_enemyDefs[i];
+            if (d->attackType == ENEMY_ATTACK_MELEE) melee++;
+            else if (d->attackType == ENEMY_ATTACK_SLAM) slam++;
+            else if (d->attackType == ENEMY_ATTACK_SPIT) spit++;
+            if (d->boss) boss++;
+            if (d->modelIndex < 0 || d->clipIdle < 0 || d->clipMove < 0 || d->clipAttack < 0 || d->clipHit < 0 || d->clipDeath < 0 ||
+                d->durIdle <= 0.1f || d->durMove <= 0.1f || d->durAttack <= 0.1f || d->durHit <= 0.1f || d->durDeath <= 0.1f) clipsOk = 0;
+            if (Enemy3D_LoadedClipCount(d->modelIndex) < 5) missing++;
+        }
+        int blockedSpawns = 0, badGround = 0, spawns = 0;
+        for (int i = 0; i < MAX_ENEMIES; i++) {
+            const Enemy *e = &g_enemies[i];
+            if (!e->active) continue;
+            spawns++;
+            if (World_BlockedAt3D(e->pos.x, e->pos.z, e->radius * 0.80f, e->pos.y + 0.15f, e->pos.y + e->height * 0.55f)) {
+                blockedSpawns++;
+                TraceLog(LOG_INFO, "  ZOMBIE SPAWN blocked: %s at (%.2f,%.2f,%.2f) r=%.2f", g_enemyDefs[e->type].id, e->pos.x, e->pos.y, e->pos.z, e->radius);
+            }
+            bool f = false;
+            float gy = World_GroundY(e->pos.x, e->pos.z, e->pos.y + 0.05f, &f);
+            if (!f || fabsf(gy - e->pos.y) > 0.03f) {
+                badGround++;
+                TraceLog(LOG_INFO, "  ZOMBIE SPAWN badY: %s at (%.2f,%.2f,%.2f) ground=%.2f found=%d", g_enemyDefs[e->type].id, e->pos.x, e->pos.y, e->pos.z, gy, (int)f);
+            }
+        }
+        int mask = (melee ? 1 : 0) | (slam ? 2 : 0) | (spit ? 4 : 0);
+        int ok = clipsOk && missing == 0 && mask == 7 && boss >= 1 && blockedSpawns == 0 && badGround == 0 && types >= 4 && spawns > 14;
+        TraceLog(LOG_INFO, "ZOMBIE TEST: types=%d spawns=%d models=%d melee=%d slam=%d spit=%d boss=%d clipsOk=%d blocked=%d badY=%d ok=%d",
+                 types, spawns, loaded, melee, slam, spit, boss, clipsOk, blockedSpawns, badGround, ok);
+    }
+
+    /* 19 - live horde in the great hall (real AI running for a moment before the shot) */
+    for (int i = 0; i < MAX_MESSAGES; i++) g_messages[i].life = 0.0f;
+    ShotPlace(19.5f, 23.4f, 0.0f, -2.5f);
+    ShotSim(36);
+    ShotRender(3, "shot_19_zombie_horde.png");
+
+    /* 20 - bloated zombie spitting a bile glob at the player: staged so the projectile is
+     * caught mid-flight (bloated at z=34, player at z=42; attack spawns the glob at 0.633s). */
+    for (int i = 0; i < MAX_MESSAGES; i++) g_messages[i].life = 0.0f;
+    Enemy_ResetAll();
+    ZombieTestPlayer(44.0f, 42.0f, 0.0f);
+    g_game.kills = 0; g_game.score = 0; g_game.playTime = 12.0f;
+    {
+        Enemy *spitter = ZombieTestSpawn("bloated", 44.0f, 34.0f, 180.0f);
+        (void)spitter;
+        for (int f = 0; f < 53; f++) { Enemy_UpdateAll(1.0f / 60.0f); FX_Update(1.0f / 60.0f); }
+        g_player.hurtFlash = 0.0f; g_player.shake = 0.0f;
+        ShotRender(2, "shot_20_bile_spit.png");
+    }
+
+    /* ---- deterministic combat micro-tests (open dais area: player at 44,40) ---- */
+    {
+        const float DT = 1.0f / 60.0f;
+        Enemy *e;
+
+        /* A) melee: walker 1.6 m in front hits at hitTime for 11 damage; moving away whiffs. */
+        Enemy_ResetAll();
+        ZombieTestPlayer(44.0f, 40.0f, 0.0f);
+        e = ZombieTestSpawn("walker", 44.0f, 38.4f, 180.0f);
+        int meleeHit = 0, meleeDmg = 0; float meleeT = 0.0f;
+        for (int f = 0; f < 100 && e; f++) {
+            Enemy_UpdateAll(DT);
+            if (!meleeHit && g_player.health < 99.99f) { meleeHit = 1; meleeT = (float)(f + 1) * DT; meleeDmg = (int)(100.0f - g_player.health + 0.5f); }
+        }
+        Enemy_ResetAll();
+        ZombieTestPlayer(44.0f, 40.0f, 0.0f);
+        e = ZombieTestSpawn("walker", 44.0f, 38.4f, 180.0f);
+        for (int f = 0; f < 12 && e; f++) Enemy_UpdateAll(DT);      /* 0.2 s into the 0.62 s wind-up */
+        ZombieTestPlayer(44.0f, 49.5f, 0.0f);                      /* step out of reach */
+        for (int f = 0; f < 86 && e; f++) Enemy_UpdateAll(DT);
+        int meleeMiss = g_player.health >= 99.99f;
+        TraceLog(LOG_INFO, "ZOMBIE MELEE TEST: hit=%d t=%.2f dmg=%d whiff=%d ok=%d", meleeHit, meleeT, meleeDmg, meleeMiss, (int)(meleeHit && meleeDmg == 11 && meleeT > 0.45f && meleeT < 0.95f && meleeMiss));
+
+        /* B) slam: brute deals 24 in a 3 m AOE at 0.72 s; side-stepping 6 m avoids it. */
+        Enemy_ResetAll();
+        ZombieTestPlayer(44.0f, 40.0f, 0.0f);
+        e = ZombieTestSpawn("brute", 44.0f, 37.6f, 180.0f);
+        int slamHit = 0, slamDmg = 0; float slamT = 0.0f;
+        for (int f = 0; f < 130 && e; f++) {
+            Enemy_UpdateAll(DT);
+            if (!slamHit && g_player.health < 99.99f) { slamHit = 1; slamT = (float)(f + 1) * DT; slamDmg = (int)(100.0f - g_player.health + 0.5f); }
+        }
+        Enemy_ResetAll();
+        ZombieTestPlayer(44.0f, 40.0f, 0.0f);
+        e = ZombieTestSpawn("brute", 44.0f, 37.6f, 180.0f);
+        for (int f = 0; f < 12 && e; f++) Enemy_UpdateAll(DT);
+        ZombieTestPlayer(50.0f, 40.0f, 0.0f);                      /* 6 m sideways, outside the slam radius */
+        for (int f = 0; f < 100 && e; f++) Enemy_UpdateAll(DT);
+        int slamDodge = g_player.health >= 99.99f;
+        TraceLog(LOG_INFO, "ZOMBIE SLAM TEST: hit=%d t=%.2f dmg=%d dodge=%d ok=%d", slamHit, slamT, slamDmg, slamDodge, (int)(slamHit && slamDmg == 24 && slamT > 0.55f && slamT < 1.05f && slamDodge));
+
+        /* C) spit: bloated 8 m away launches a bile glob at 0.62 s; it flies, hits and splashes. */
+        Enemy_ResetAll();
+        ZombieTestPlayer(44.0f, 40.0f, 0.0f);
+        e = ZombieTestSpawn("bloated", 44.0f, 48.0f, 0.0f);
+        int projSeen = 0, maxProj = 0, spitHit = 0; float projT = 0.0f, spitT = 0.0f, spitDmg = 0.0f;
+        for (int f = 0; f < 200 && e; f++) {
+            Enemy_UpdateAll(DT);
+            int active = 0;
+            for (int k = 0; k < Enemy_ProjectileCount(); k++) { const EnemyProjectile *p = Enemy_ProjectileAt(k); if (p && p->active) active++; }
+            if (active > maxProj) maxProj = active;
+            if (active > 0 && !projSeen) { projSeen = 1; projT = (float)(f + 1) * DT; }
+            if (!spitHit && g_player.health < 99.99f) { spitHit = 1; spitT = (float)(f + 1) * DT; spitDmg = 100.0f - g_player.health; }
+        }
+        int spitOk = projSeen && maxProj >= 1 && spitHit && spitDmg > 5.0f && projT > 0.45f && projT < 0.95f && spitT > projT + 0.3f;
+        TraceLog(LOG_INFO, "ZOMBIE SPIT TEST: proj=%d max=%d spawnT=%.2f hit=%d hitT=%.2f dmg=%.1f ok=%d", projSeen, maxProj, projT, spitHit, spitT, spitDmg, spitOk);
+    }
+
+    /* D) hit reaction -> recovery, death -> corpse hold; and a real pistol shot landing on a zombie. */
+    {
+        const float DT = 1.0f / 60.0f;
+        Enemy_ResetAll();
+        ZombieTestPlayer(44.0f, 40.0f, 0.0f);
+        Enemy *e = ZombieTestSpawn("walker", 44.0f, 34.0f, 180.0f);
+        int pain = 0, painRecover = 0, dying = 0, dead = 0, killCounted = 0;
+        if (e) {
+            e->state = EST_IDLE;   /* stand still for this isolated check */
+            Enemy_TakeDamage(e, 25.0f, false, (Vector3){ 0.0f, 0.0f, 1.0f });
+            pain = (e->state == EST_PAIN && e->actionTime == 0.0f);
+            int guard = 0;
+            while (e->state == EST_PAIN && guard < 150) { Enemy_UpdateAll(DT); guard++; }
+            painRecover = (e->state == EST_CHASE);
+            int killsBefore = g_game.kills;
+            Enemy_TakeDamage(e, 9999.0f, true, (Vector3){ 0.0f, 0.0f, 1.0f });
+            dying = (e->state == EST_DYING && g_game.kills == killsBefore + 1);
+            killCounted = (g_game.kills == killsBefore + 1);
+            float durD = g_enemyDefs[e->type].durDeath;
+            int n = (int)(durD / DT) + 3;
+            for (int f = 0; f < n; f++) Enemy_UpdateAll(DT);
+            dead = (e->state == EST_DEAD);
+        }
+        TraceLog(LOG_INFO, "ZOMBIE STATE TEST: pain=%d recover=%d dying=%d killCounted=%d deadHold=%d ok=%d",
+                 pain, painRecover, dying, killCounted, dead, (int)(pain && painRecover && dying && killCounted && dead));
+
+        Enemy_ResetAll();
+        ZombieTestPlayer(44.0f, 40.0f, 0.0f);
+        e = ZombieTestSpawn("walker", 44.0f, 35.0f, 180.0f);
+        int shootHit = 0; float hpBefore = e ? e->hp : 0.0f;
+        if (e) {
+            e->state = EST_IDLE;
+            int wi = Content_FindWeapon("pistol");
+            if (wi < 0) wi = 0;
+            g_player.weapon = wi;
+            g_player.mag[wi] = 5;
+            g_player.equipPhase = 1.0f;
+            g_player.holstering = false;
+            g_player.reloading = false;
+            g_player.fireCooldown = 0.0f;
+            /* aim at the walker's chest (1.05 m above its feet) from the camera at eye height */
+            float eyeY = g_player.pos.y + g_player.eyeOffset;
+            g_player.pitch = atan2f((e->pos.y + 1.05f) - eyeY, 5.0f);
+            Player_TestFire();
+            shootHit = (e->hp < hpBefore - 1.0f);
+        }
+        TraceLog(LOG_INFO, "ZOMBIE SHOOT TEST: hpBefore=%.0f hpAfter=%.0f damageApplied=%d hit=%d", hpBefore, e ? e->hp : 0.0f, (int)(hpBefore - (e ? e->hp : 0.0f)), shootHit);
+    }
+
 }

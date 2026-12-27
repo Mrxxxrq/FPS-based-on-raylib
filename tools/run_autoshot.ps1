@@ -13,5 +13,5 @@ Write-Output "compile_exit=$LASTEXITCODE"
 if ($LASTEXITCODE -eq 0) {
     & .\bin\Release\FPS_autoshot.exe *> screenshots/autoshot_v2.log
     Write-Output "run_exit=$LASTEXITCODE"
-    Select-String -Path screenshots/autoshot_v2.log -Pattern 'ERROR|WARNING|INTERACT TEST|HEIGHT TEST|STEP TEST|PROP TEST|LEDGE TEST|ASSET3D TEST|GROUND TEST|PORTAL TEST|FEEL TEST|Fatal|Content pack loaded|Level loaded|3D asset registry' | Select-Object -First 40 | ForEach-Object { $_.Line }
+    Select-String -Path screenshots/autoshot_v2.log -Pattern 'ERROR|WARNING|INTERACT TEST|HEIGHT TEST|STEP TEST|PROP TEST|LEDGE TEST|ASSET3D TEST|GROUND TEST|PORTAL TEST|FEEL TEST|ZOMBIE|Enemy3D|Fatal|Content pack loaded|Level loaded|3D asset registry' | Select-Object -First 60 | ForEach-Object { $_.Line }
 }

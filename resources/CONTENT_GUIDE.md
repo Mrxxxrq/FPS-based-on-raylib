@@ -25,8 +25,8 @@
 ```
 
 `Content_Load()` 依次加载：locale → weapons → pickups（按 id 引用 weapon）→ loot（引用 pickup / weapon id）
-→ enemies（引用 loot id、音效 key、图集路径）→ props（引用 loot id、关卡材质名、可选 model id）→ rules（引用 weapon id、door id）
-→ `Assets3D_LoadManifest(models)`（3D 模型注册表，当前可为空）。
+→ enemies（引用 loot id、音效 key、model 路径、clip 名）→ props（引用 loot id、关卡材质名、可选 model id）→ rules（引用 weapon id、door id）
+→ `Assets3D_LoadManifest(models)`（道具用静态 3D 模型注册表，当前可为空）→ `Enemy3D_LoadAll()`（加载 `enemies.json` 的 3D 僵尸模型与骨骼动画，解析 clip 下标 / 时长）。
 随后 `Level_ReloadLayoutAndSpawn()` 调 `World_LoadLevel(Content_LevelPath())`，读取关卡并按原型实例化。
 每次重开一局只重读关卡与实例化，不重读原型、不重载贴图。
 
@@ -34,7 +34,7 @@
 
 ```
 Content pack loaded: locale=… weapons=… enemies=… pickups=… propTypes=… lootTables=… objectives=…
-Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pickups, 14 enemies
+Level loaded: 23 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pickups, 18 enemies
 ```
 
 ## 2. 引擎认识什么 vs 内容决定什么
@@ -44,10 +44,10 @@ Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pi
 | 世界几何 | 盒体 / 参数化楼梯的渲染与碰撞、射线、楼梯连续坡面、门动画、寻路网格反推 | `levels/*.json → brushes/doors`（尺寸、位置、材质、层高） |
 | 材质与光照 | 材质槽、动态点光 / 冷色主光 / 环境光、法线贴图生成、曝光色调映射、接地阴影 | `materials{}`、`lights[]`、`atmosphere{}` |
 | 武器 | 持枪状态机、开火 / 散布 / 换弹 / 切枪机制、准星绘制、视图模型动画档案 | `defs/weapons.json` 的属性、贴图、锚点、音效 key、准星与反馈参数 |
-| 敌人 | AI 状态机、BFS 寻路、视线与射击、受击 / 死亡流程、8×7 精灵图集选帧 | `defs/enemies.json` 的原型数值、图集、表现开关、掉落表 |
+| 敌人 | AI 状态机（IDLE / CHASE / ATTACK / PAIN / DYING / DEAD）、BFS 寻路、视线、三种通用攻击（近战 melee / 砸地 slam / 喷吐酸液弹 spit）、受击 / 死亡流程、3D 蒙皮动画驱动（`enemy3d.c`） | `defs/enemies.json` 的原型数值、模型路径、clip 名、攻击类型与参数、掉落表；`models/enemies/*.glb` 模型文件 |
 | 拾取物 | 5 种通用效果解释器（health / armor / ammo / weapon / sigil）、拾取判定、浮动绘制 | `defs/pickups.json` 的效果参数、贴图、大小、提示模板、颜色、音效 |
 | 道具 | 盒体 / 圆柱网格、三向投影材质、受击 / 破坏 / 碎片流程、通用掉落表解释器；`"model"` 非空时改用导入的 3D 模型外观 | `defs/props.json` 原型 + `levels/*.json → props[]` 实例 + `defs/loot.json` + `defs/models.json` |
-| 3D 模型资产 | 路径安全校验、注册表、raylib `LoadModel` 懒加载 / 卸载、包围盒、`DrawModelEx` 绘制（`assets3d.c`） | `defs/models.json` 列出模型文件、缩放、pivot、preload |
+| 3D 模型资产 | `assets3d.c` 负责道具可选静态模型的注册表 / 懒加载；`enemy3d.c` 负责敌人蒙皮模型 + `LoadModelAnimations` + `UpdateModelAnimation` + `DrawModelEx` | `defs/models.json` 列出道具模型；`defs/enemies.json → model` 直接指向 `models/enemies/*.glb`；`models/enemies/SOURCES.md` 记录来源与许可 |
 | 规则与目标 | 条件匹配器（doorOpen / doorClosed / relicsAtLeast / dev 开关） | `defs/rules.json`（开局、遗物与铁闸需求、目标提示顺序） |
 | 界面 | 9-slice 绘制、HUD / 菜单布局、字体与配色方案 | `locale/zh-CN.json` 全部文案模板；`ui/` 贴图资源；`fonts/ui_glyphs.txt` |
 
@@ -122,9 +122,42 @@ Level loaded: 22 materials, 119 brushes, 4 doors, 48 lights, 45 prop defs, 19 pi
 
 ### enemies.json（数组顺序 = 原型下标；上限 `MAX_ENEMY_TYPES=8`）
 
-`id, nameCN, hp, speed, scale, attackRange, sightRange, damage, cooldown, aimTime, shotInterval, burst, spreadDeg, alertVol, score, sheet`；
-`sounds{alert,alertPitch?,shotPitch?,deathPitch?,pain}`；`stagger{normal,head}`；`boss`（BOSS 特性）、`tint`、`muzzleColor`、`deathMessageKey/deathMessageColor`、`lootTable`。
-精灵图集必须是 **8 方向列 × 7 状态行** 的布局（`Enemy_GetFrame` 的选帧规则是引擎机制；不同敌人可用不同图集）。
+**v2.4：敌人是 3D 蒙皮模型。** 模型在 `resources/models/enemies/*.glb`（来自 vinish.dev 的 Zombie 系列，**CC BY 4.0**，署名与修改说明见 [models/enemies/SOURCES.md](models/enemies/SOURCES.md)）：每只 66 根骨、6–9 万三角面、PNG 贴图内嵌、8 条动画内嵌（`Idle 4.0s / Walk 1.9s / Run 0.72s / Attack 1.4s / Bite 1.7s / Hit 0.9s / Death 3.0s / Scream 2.6s`，raylib 按 60fps 重采样）。旧的 8×7 图集字段（`sheet / aimTime / shotInterval / burst / spreadDeg / muzzleColor / shotPitch`）已整体移除，`Enemy_GetFrame / Enemy_GetTexture` 也已删除。
+
+通用字段：`id, nameCN, hp, speed, scale, radius, height, attackRange, sightRange, damage, cooldown, alertVol, score, boss, tint[3], staggerThreshold, staggerChance, stagger{normal,head}, lootTable, model, anims{idle,move,attack,hit,death}, attackType, hitTime, attackAnimSpeed, hitAnimSpeed, moveAnimSpeed, lungeSpeed, slamRadius, projectileSpeed, splashRadius, sounds{alert,alertPitch?,attack?,attackPitch?,attackVol?,deathPitch?,pain}, deathMessageKey?, deathMessageColor?`。
+
+| 字段 | 含义（v2.4） |
+|---|---|
+| `model` | 相对 `resources/` 的 GLB 路径，如 `models/enemies/walker.glb`；同一路径只加载一次（`abomination` 复用 `brute.glb`） |
+| `anims` | 5 个状态对应的 clip 名：`idle`→IDLE（或 CHASE 原地等待）/ `move`→CHASE 移动 / `attack`→ATTACK / `hit`→PAIN / `death`→DYING 与 DEAD 定格。当前 6 个原型全部为 `Idle / Walk 或 Run / Attack 或 Bite / Hit / Death`；缺失会告警并退回 idle |
+| `radius, height` | 玩家射线 / 酸液弹判定和移动碰撞用的竖直圆柱（米）；`height` 的 80% 以上算爆头。`scale` 只缩放模型视觉，不缩放这两个值（`abomination` 用 `scale 1.65` + 手写 `radius 0.90, height 3.42`） |
+| `attackType` | **`melee`**：近身挥击（hitTime 时判定面前 ±80°、水平距离 ≤ `attackRange+0.35m`、通视的玩家）；**`slam`**：砸地 AOE（hitTime 时在面前 `slamRadius*0.35m` 落点，`slamRadius+0.25m` 内的同层玩家全部受伤 + 扬尘）；**`spit`**：远程吐酸（hitTime 时生成酸液弹，见下） |
+| `hitTime` | 进入 ATTACK 后多少秒结算一次伤害 / 生成酸液弹（必须 < `durAttack / attackAnimSpeed`；实际动画时长由 clip 长度和 `attackAnimSpeed` 决定） |
+| `attackAnimSpeed / hitAnimSpeed / moveAnimSpeed` | 攻击 / 受击 / 移动动画播放倍率（`实际时长 = clip 秒数 / 倍率`；移动倍率只影响脚步观感） |
+| `lungeSpeed` | 攻击前摇期间朝玩家前冲的速度（m/s，`0` = 原地）；`runner` 用 5.2 做撕咬突进。前冲不会越过玩家（距离 >1.05m 才走，步长 ≤ dist−0.9） |
+| `slamRadius` | SLAM 落点半径（米）。`brute` 3.0、`abomination` 4.3；玩家在 hitTime 前离开范围即可躲开 |
+| `projectileSpeed / splashRadius` | SPIT 酸液弹初速（m/s）与命中 / 落地后的溅射半径（米）。`bloated` 12.5 / 1.9；酸液弹最多 32 枚，生命周期 6s，直击 / 溅射：离命中点 <0.6m 全额，否则 65% 伤害 |
+| `staggerThreshold / staggerChance / stagger{normal,head}` | 受击硬直：爆头必定触发；单发伤害 ≥ 阈值必定触发；否则按 `staggerChance`%（0–100）随机。硬直期间播放 `hit` clip、本次攻击作废，`stateTimer` 到（head 取 `stagger.head`，否则 `stagger.normal`）回 CHASE |
+| `sounds` | `alert`（必填，警觉音 key）、`alertPitch`（≤0 随机）、`attack?`（攻击命中帧音效，可省略；`bloated` 用 `enemy_shot` 低速低音模拟吐酸）、`attackPitch / attackVol`、`deathPitch`、`pain`（是否播受击音）。可用 key 见 `content.c → s_sfxBindings` |
+| `cooldown` | 一次 ATTACK 结束后的等待（秒）。进入 CHASE 后若玩家仍在 `attackRange*0.92` 内且冷却未完：原地待机等下一次攻击；否则继续接近 |
+| `boss` | 为 true 时：`Enemy_GetBoss()` 返回它；`deathMessageKey` 文案在死亡时通过 `FX_Message` 播报；`score` 照常累计 |
+
+`boss` 与 `painSound` 等是通用特性，不按名字 / 下标特判。当前 v2.4 的 6 个原型：
+
+| id | nameCN | 模型 | 定位 | 攻击方式 | HP / 速度 / 伤害 / 冷却 |
+|---|---|---|---|---|---|
+| `walker` | 游荡行尸 | walker.glb | 基础步兵（近战） | melee（Attack，0.62s 结算） | 70 / 1.9 / 11 / 1.5s |
+| `rotten` | 腐烂行尸 | rotten.glb | 更快更脆的杂兵 | melee（Attack，0.60s） | 46 / 1.65 / 8 / 1.35s |
+| `runner` | 疾行尸 | runner.glb | 高速突进（Bite + lunge 5.2） | melee（Bite，0.42s 结算，1.45×） | 42 / 4.6 / 8 / 0.95s |
+| `bloated` | 喷吐尸 | bloated.glb | 远程压制 | **spit**（12.5 m/s 酸液弹，1.9m 溅射，13m 射程） | 95 / 1.15 / 12 / 2.6s |
+| `brute` | 腐肉暴徒 | brute.glb | 重型近战精英 | **slam**（半径 3.0m） | 260 / 1.45 / 24 / 2.1s |
+| `abomination` | 腐潮暴君（BOSS） | brute.glb（×1.65） | 圣所高台 BOSS | **slam**（半径 4.3m，前摇更短、范围更大） | 680 / 2.0 / 32 / 1.8s |
+
+关卡 `enemies[]` 只写 `type` + `pos`（脚底世界坐标，米；高台写 `y=2.8`）+ `yawDeg`（初始朝向，度）。当前 18 个出生点：大厅 6、军械库 3、礼拜堂 5、圣所高台 4（含 BOSS）。`yawDeg` 采用和玩家相同的约定：0 = 北（-Z），正值向 +X 转；模型原始朝 +Z，绘制时引擎旋转 `180° - facingYaw`。
+
+**引擎如何播放动画（`enemy3d.c`）**：`EST_IDLE`→idle 循环；`EST_CHASE` 且本帧真的移动→`move`（`animTime * moveAnimSpeed` 循环），原地等冷却→idle；`EST_ATTACK`→`attack`（`actionTime * attackAnimSpeed`）；`EST_PAIN`→`hit`；`EST_DYING`→`death` 一次；`EST_DEAD`→`death` 最后一帧定格。绘制前对每个敌人单独 `UpdateModelAnimation`（CPU 蒙皮，raylib 6.5 按 60fps 采样，`frame = 秒×60`），再 `DrawModelEx`。受击 `hurtFlash` 把模型 G/B 压暗形成红闪。模型不接收世界动态光照 / 雾（默认 unlit 材质），以 `tint` 统一调暗。
+
+**增加新敌人（不改引擎）**：把 PNG 贴图的 GLB 放进 `resources/models/enemies/`，在 `enemies.json` 加一个原型（`model` / `anims` / 数值 / `attackType` 用现有 melee|slam|spit 之一），在 `loot.json` 加掉落表，再在关卡 `enemies[]` 里 `type` 引用它。**注意 JPEG 贴图**：随附 raylib 构建 `SUPPORT_FILEFORMAT_JPG=0`，内嵌 JPEG 的 GLB 会无贴图（警告 `IMAGE: Data format not supported`）；用 `enemy_assets_review/tools/glb_jpeg_to_png.py` 重编码为 PNG（本目录的 GLB 已处理），或重编 raylib 开启 JPG。新攻击方式（如自爆 / 冲锋撞击）属于引擎扩展：在 `EnemyAttackType` + `Enemy_AttackHit` 增加通用分支，不在 JSON 里写死敌人名。
 
 ### pickups.json（数组顺序 = 原型下标；上限 `MAX_PICKUP_TYPES=24`）
 
@@ -185,13 +218,13 @@ python tools/update_glyphs.py   # 只收集 C 字符串字面量 + JSON 文案�
 3. 若希望初始拥有：改 `rules.json → startLoadout`；检查 `help.key.weapon`、`game.version` 等文案按需更新（locale 属于内容）。
 4. 跑 `tools/run_autoshot.ps1` 确认。引擎自动处理数字键 1–8、滚轮、HUD 图标（`ui` 贴图按 112×56 采样）、缺省 / 菜单逻辑。
 
-**新增敌人**：在 `defs/enemies.json` 加一项（`sheet` 指向 8×7 图集；`lootTable` 指向 `loot.json` 的表）。关卡 `enemies[]` 用 `type:"<id>"`。若需要新的行为种类（例如近战），那属于引擎机制扩展，需要改 AI 状态机，而不仅是数据。
+**新增敌人**：把贴图为 PNG 的 GLB 放进 `models/enemies/`，在 `defs/enemies.json` 加一项（`model` 指向它、`anims` 填 5 个 clip 名、`attackType` 选现有 `melee | slam | spit` 并给参数、`lootTable` 指向 `loot.json` 的表；若模型是新来源，在 `models/enemies/SOURCES.md` 补署名），再在关卡 `enemies[]` 用 `type:"<id>"` / `pos` / `yawDeg` 放置。模型需要是蒙皮骨架 + 内嵌动画（raylib 的 `LoadModelAnimations` 可读的 glTF/GLB）。若需要**新的攻击逻辑**（自爆、召唤、飞行冲锋等），那属于引擎扩展：在 `EnemyAttackType` + `Enemy_AttackHit`（以及必要的 update 分支）加通用机制，再到 JSON 里使用；不要把具体敌人名写进引擎分支。
 
 **新增道具**：在 `defs/props.json` 加原型；关卡 `props[]` 放置；如可破坏，在 `loot.json` 加掉落表并填 `lootTable`。掉落物可引用任意已定义的 pickup id。
 
 **改地图布局**：直接编辑 `levels/obsidian_keep.json` 的 brushes / doors / lights / props / pickups / enemies / zones。`zones` 是 HUD 左上角区域名；`navCells` 要覆盖关闭的门阻断的寻路格；`spawn` 与传送门 `trigger` 是世界坐标。旧字符地图仅用于迁移溯源，不参与运行时。
 
-**新增一种“效果 / 行为”**（例如爆炸桶、新拾取物效果、近战敌人）：这是引擎能力缺口，应该在 `src/` 增加通用机制字段并在 `content.c` / 对应系统解释它，再在 JSON 里使用；不要把具体物品名写进引擎的分支。
+**新增一种“效果 / 行为”**（例如爆炸桶、新拾取物效果、自爆僵尸）：这是引擎能力缺口，应该在 `src/` 增加通用机制字段并在 `content.c` / 对应系统解释它，再在 JSON 里使用；不要把具体物品名写进引擎的分支。
 
 ## 6. 引擎上限一览（`game.h`）
 

@@ -21,7 +21,8 @@
  *                  │                 └─ World_DamageProp  破坏道具并掉落
  *                  ├─ Player_ProbeInteraction / Player_Interact（E 开门 / 开铁闸）
  *                  └─ StepSoundAt → Assets_PlaySfxPitch   按地面材质播放脚步
- *                Enemy_UpdateAll(dt)           enemy.c   警觉 / 寻路 / 点射 / 死亡
+ *                Enemy_UpdateAll(dt)           enemy.c   警觉 / 寻路 / 攻击结算 / 酸液弹 / 死亡
+ *                   └─ Enemy3D_DrawAll()       enemy3d.c 3D 蒙皮僵尸剪影与绘制
  *                Pickup_UpdateAll(dt)          fx.c      拾取物磁吸与入包
  *                FX_Update(dt) / FX_UpdateMarks(dt)  fx.c 粒子 / 弹孔 / 血花
  *                World_PruneProps(dt)          world.c   清理已销毁道具并重建寻路
@@ -181,10 +182,10 @@ typedef enum SfxId {
     SFX_ENEMY_SHOT,
     SFX_DRY_FIRE,
     SFX_HITMARKER,
-    SFX_ENEMY_ALERT,       /* 守卫 / 精锐警觉 */
+    SFX_ENEMY_ALERT,       /* 僵尸警觉低吼（各原型用 alertPitch 调音高） */
     SFX_ENEMY_PAIN,        /* 敌人受击 */
     SFX_ENEMY_DEATH,       /* 敌人死亡 */
-    SFX_INQ_ALERT,         /* 审判官特殊低吼 */
+    SFX_INQ_ALERT,         /* 暴君级特殊低吼（abomination 的警觉 / 攻击） */
     SFX_PLAYER_HURT,
     SFX_STEP_STONE1,       /* 石质地面脚步 ×4 */
     SFX_STEP_STONE2,
@@ -599,25 +600,53 @@ typedef struct WeaponDef {
 extern WeaponDef g_weaponDefs[MAX_WEAPONS];
 extern int g_weaponCount;
 
-/* 敌人原型（resources/defs/enemies.json）：属性 / 图集 / 掉落表 / 表现开关。
- * boss 与 painSound 等是引擎解释的通用特性，不再按名字或固定下标特判。 */
+/* 敌人攻击类型（enemies.json → attackType，v2.4 起 3D 僵尸使用）：
+ *   melee 近身挥击（只判定面前的玩家）；slam 砸地 AOE；spit 喷吐酸液弹（命中 / 落地溅射）。
+ * 通用机制，不绑定任何敌人名字；后续新敌人可自由组合模型 + 这几种攻击。 */
+typedef enum EnemyAttackType {
+    ENEMY_ATTACK_MELEE = 0,
+    ENEMY_ATTACK_SLAM,
+    ENEMY_ATTACK_SPIT
+} EnemyAttackType;
+
+/* 敌人原型（resources/defs/enemies.json）：数值 / 3D 模型与动画 clip / 攻击方式 / 掉落表。
+ * boss 与 painSound 等是引擎解释的通用特性，不按名字或固定下标特判。
+ * 3D 模型相关字段（modelPath / anim* / clip* / dur*）由 content.c 读取路径与 clip 名，
+ * Enemy3D_LoadAll 在加载后解析模型下标、clip 下标与时长。 */
 typedef struct EnemyDef {
     char id[32];
     char nameCN[32];
-    float hp, speed, scale, attackRange, sightRange, damage;
-    float cooldown, aimTime, shotInterval, spreadDeg, alertVol;
-    int burst, score;
+    float hp, speed, scale, radius, height;
+    float attackRange, sightRange, damage, cooldown, alertVol;
+    int score;
     bool boss;
     float tint[3];
-    float muzzleColor[3];
     SfxId alertSfx;
-    float alertPitch, shotPitch, deathPitch;
+    float alertPitch, deathPitch;
+    SfxId attackSfx;          /* 攻击瞬间的音效；< 0 表示不出声 */
+    float attackPitch, attackVol;
     bool painSound;
     float staggerNormal, staggerHead;
+    float staggerThreshold;   /* 单发伤害 ≥ 该值必定受击硬直（爆头不受此限制） */
+    int staggerChance;        /* 不足阈值时进入硬直的概率（百分比） */
     char deathMessageKey[32];
     float deathMessageColor[3];
     int lootTable;
-    Texture2D tex;
+    /* ---- 3D 模型 / 骨骼动画（v2.4） ---- */
+    char modelPath[96];       /* 相对 resources/ 的 GLB 路径，如 models/enemies/walker.glb */
+    int modelIndex;           /* Enemy3D 资产下标；-1 = 未加载 */
+    char animIdle[24], animMove[24], animAttack[24], animHit[24], animDeath[24];
+    int clipIdle, clipMove, clipAttack, clipHit, clipDeath;   /* 解析后的动画下标（-1 无效） */
+    float durIdle, durMove, durAttack, durHit, durDeath;      /* 对应动画原始时长（秒） */
+    int attackType;           /* EnemyAttackType */
+    float hitTime;            /* 进入 ATTACK 后经过多少秒结算伤害 / 生成投射物 */
+    float attackAnimSpeed;    /* 攻击动画播放倍率（实际攻击持续 = durAttack / attackAnimSpeed） */
+    float hitAnimSpeed;       /* 受击动画播放倍率 */
+    float moveAnimSpeed;      /* 移动动画播放倍率 */
+    float lungeSpeed;         /* ATTACK 前冲速度（m/s，0 = 原地攻击） */
+    float slamRadius;         /* SLAM：落点 AOE 半径（米） */
+    float projectileSpeed;    /* SPIT：酸液弹初速度（m/s） */
+    float splashRadius;       /* SPIT：命中 / 落地溅射半径（米） */
 } EnemyDef;
 extern EnemyDef g_enemyDefs[MAX_ENEMY_TYPES];
 extern int g_enemyTypeCount;
@@ -708,27 +737,24 @@ typedef struct ContentRules {
 } ContentRules;
 extern ContentRules g_rules;
 
-/* 敌人运行时状态（enemy.c）。位置同样以脚底中心为准。 */
+/* 敌人运行时状态（enemy.c）。位置同样以脚底中心为准。
+ * v2.4：不再有精灵帧字段；动画姿态由 3D 资产模块按 state / moving / actionTime 推导。 */
 typedef struct Enemy {
     bool active;
     EnemyType type;
     EnemyState state;
     Vector3 pos;             /* 脚底中心 */
-    float facingYaw;         /* 朝向：0 = 北（-Z），顺时针/东为正（度） */
+    float facingYaw;         /* 朝向（弧度）：0 = 北（-Z），顺时针/东为正 */
     float hp, maxHp;
     float speed, radius, height, scale;
     float attackRange, damage;
-    float fireCooldown;      /* 两轮点射之间的冷却 */
-    float aimTimer;          /* 点射内下一发的瞄准间隔 */
-    int burstLeft;           /* 本轮点射还剩几发 */
-    float shotInterval;
-    float spreadDeg;
-    int burstCount;
-    float stateTimer;        /* 当前状态已持续时间 */
-    float animTime;
-    float painTimer;         /* 受击硬直剩余时间 */
-    float hurtFlash;         /* 受击闪白计时 */
-    float muzzleTimer;       /* >0 时显示枪口火光 */
+    float fireCooldown;      /* 攻击后的冷却计时（沿用旧字段名） */
+    float stateTimer;        /* PAIN 剩余硬直时间（秒） */
+    float animTime;          /* 存活累计时间：待机 / 移动循环动画的相位来源 */
+    float actionTime;        /* 进入当前 ATTACK / PAIN / DYING 后经过的时间（秒） */
+    bool attackHitDone;      /* 本次 ATTACK 的伤害 / 投射物是否已结算 */
+    bool moving;             /* 本帧 CHASE 是否真的在移动（选择移动 / 待机动画） */
+    float hurtFlash;         /* 受击闪红计时（>0 时 3D 模型的 G/B 压暗） */
     float homeYaw;           /* 出生朝向（待机时左右小幅张望） */
     float idleYawOffset;
     float alertSoundTimer;   /* 延迟播放警觉音（防止同时刷屏） */
@@ -736,11 +762,22 @@ typedef struct Enemy {
     bool countedKill;        /* 是否已计入 kills（防止重复计分） */
     float distanceToPlayer;
     bool hasLOS;             /* 本帧到玩家是否有视线 */
-    /* 由 Enemy_GetFrame 推导出的精灵帧 */
-    int frameRow, frameCol;
-    float frameTimer;
-    int walkFrame;
 } Enemy;
+
+/* 敌人投射物（呕吐物 / 酸液弹，v2.4）：EnemyAttackType=spit 的敌人在攻击命中帧生成。
+ * 体积小、存活短；撞墙 / 撞玩家后按 splashRadius 做一次范围伤害。数组在 enemy.c 内部。 */
+typedef struct EnemyProjectile {
+    bool active;
+    Vector3 pos;
+    Vector3 vel;
+    float radius;             /* 视觉 / 直击判定半径（米） */
+    float splashRadius;       /* 命中 / 落地后的溅射半径（米） */
+    float damage;
+    float age;
+    float maxAge;
+    float trailTimer;
+    Color color;
+} EnemyProjectile;
 
 /* ------------------------------------------------------------------------- */
 /* 跨模块共享的全局变量（定义在各自所属的 .c 中）                              */
@@ -804,7 +841,7 @@ extern Material g_quadMat;                   /* billboard 材质（绑定 g_spri
 extern int g_sprLocFogColor, g_sprLocFogStart, g_sprLocFogEnd, g_sprLocFogDensity; /* sprite.fs */
 extern int g_sprLocTint, g_sprLocUvRect, g_sprLocAlphaCut;                         /* sprite.fs */
 extern int g_postTime, g_postDamage, g_postLowHealth, g_postMuzzle;                /* post.fs */
-extern float g_spriteViewYaw;                /* 当前相机 yaw，Enemy_GetFrame 用它选择敌人朝向列 */
+extern float g_spriteViewYaw;                /* 当前相机 yaw（billboard 精灵用；v2.4 起敌人 3D 模型不再用它） */
 extern DevMode g_dev;                        /* dev.c：开发者会话开关 */
 extern DevState g_devUI;                     /* dev.c：开发者面板 UI 状态 */
 extern Impact g_impacts[MAX_FX_MARKS];       /* fx.c：弹孔贴花池 */
@@ -956,20 +993,20 @@ void Pickups_Reset(void);                              /* 清空拾取物（重�
 bool Pickup_Spawn(PickupKind kind, Vector3 pos);
 /* 按世界坐标生成掉落拾取物：自动贴到脚下地面，并把卡进墙里的落点推到 0.6m 外的空地 */
 void Pickup_SpawnWorld(PickupKind kind, Vector3 pos);
-/* 按敌人类型掉落（守卫 / 精锐 / 审判官各自概率与列表） */
+/* 按敌人类型掉落（enemies.json → lootTable 的加权掉落表） */
 void Pickup_DropLoot(Vector3 pos, EnemyType type);
 /* 每帧检测玩家与拾取物的水平距离（1.15m / 圣印 1.45m），可拾取则调用 Player_Pickup */
 void Pickup_UpdateAll(float dt);
 void Pickup_DrawAll(Camera3D cam, Vector3 camPos, float time);
 
 /* ------------------------------------------------------------------------- */
-/* enemy.c —— 敌人属性、AI、动画帧、视线与寻路                                  */
+/* enemy.c —— 敌人 AI 状态机、近战 / 砸地 / 吐酸攻击、酸液弹、视线与寻路        */
 /* ------------------------------------------------------------------------- */
 
 void Enemy_ResetAll(void);                              /* 清空敌人表（重载关卡时） */
 /* 生成敌人：type 类型、脚底世界坐标 pos、初始朝向 yawDeg（度） */
 bool Enemy_Spawn(EnemyType type, Vector3 pos, float yawDeg);
-/* 每帧驱动所有敌人：状态机、移动、开火、动画帧、死亡结算 */
+/* 每帧驱动所有敌人与酸液弹：状态机、移动、攻击结算、投射物、死亡过渡 */
 void Enemy_UpdateAll(float dt);
 /* 对敌人造成伤害（玩家子弹调用）：head 是否爆头（乘 g_weaponDefs 的倍率 + 判定），
  * 会处理受击硬直 / 闪白 / 血花 / 死亡与击杀计分（g_game.kills / score）。 */
@@ -981,10 +1018,25 @@ Enemy *Enemy_Raycast(Vector3 origin, Vector3 dir, float maxDist, float *outDist,
 void Enemy_AlertNoise(Vector3 pos, float radius);
 /* 用目标位置重建 BFS 距离场（供敌人朝玩家寻路）；dist 为 [y][x] 数组 */
 void Enemy_RebuildField(Vector3 target, int dist[MAP_H][MAP_W]);
-/* 由敌人朝向 / 状态 / 行走帧推导精灵图集的行列（Enemy_GetFrame / 绘制调用） */
-void Enemy_GetFrame(const Enemy *e, int *row, int *col);
-Enemy *Enemy_GetBoss(void);                             /* 找到场上的审判官（测试 / HUD 用） */
-Texture2D Enemy_GetTexture(EnemyType type);
+Enemy *Enemy_GetBoss(void);                             /* 找到仍存活的 boss 原型敌人（测试 / HUD 用） */
+/* 绘制当前所有酸液弹（球体，绿浊色；由 Render_Frame 在 3D 阶段调用） */
+void Enemy_DrawProjectiles(void);
+/* 投射物只读访问（测试 / 调试）：当前数量与第 i 个（active 才有效） */
+int Enemy_ProjectileCount(void);
+const EnemyProjectile *Enemy_ProjectileAt(int i);
+
+/* ------------------------------------------------------------------------- */
+/* enemy3d.c —— 敌人的 3D 模型 / 骨骼动画（v2.4，见 resources/models/enemies）   */
+/* ------------------------------------------------------------------------- */
+
+/* 读取 g_enemyDefs[] 的 modelPath，LoadModel + LoadModelAnimations，按 clip 名解析
+ * idle/move/attack/hit/death 下标与时长并写回 EnemyDef；返回 false 表示有原型缺失 /
+ * 加载失败（进程不崩，坏掉的敌人不会绘制）。调用者：Content_Load（GL 已就绪）。 */
+bool Enemy3D_LoadAll(void);
+void Enemy3D_UnloadAll(void);                           /* UnloadModelAnimations + UnloadModel（Content_Unload） */
+void Enemy3D_DrawAll(void);                             /* 按敌人状态设姿态并 DrawModelEx（Render_Frame） */
+int Enemy3D_LoadedModelCount(void);                     /* 实际加载的 GLB 资产数（brute 被两个原型复用只算 1） */
+int Enemy3D_LoadedClipCount(int assetIndex);            /* 某资产的动画总数（测试用） */
 
 /* ------------------------------------------------------------------------- */
 /* level.c —— 关卡布置（火把 / 道具 / 拾取物 / 敌人）与掉落表                   */

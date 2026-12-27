@@ -107,7 +107,7 @@
 
 ---
 
-## v2.3 手感轮（2026-12，当前最新）：更快移动 / 更高武器伤害 / 分武器开火画面抖动
+## v2.3 手感轮（2026-12）：更快移动 / 更高武器伤害 / 分武器开火画面抖动
 
 > 用户反馈：“角色走得太慢，没有 Doom 的爽感；把角色的 x、y 速度参数调高一点；武器伤害调高；开枪时加入画面抖动，抖动程度霰弹 > 冲锋枪 > 手枪；增强打击感。”只动手感数值与相机表现，不改地图 / 敌人 / 掉落 / 关卡逻辑。所有可调数值都在资源包里。
 
@@ -127,7 +127,7 @@
 | 冲锋枪 smg | 13.0 | **18.0** | 13 → 18 | 守卫 4 发 → 3 发，精锐 7 发 → 5 发 |
 | 霰弹枪 shotgun | 11.0 | **16.0** | 8 颗 × 11 = 88 → 8 颗 × 16 = **128** | 仍有距离衰减 `clamp(1.05-0.55*d/range, .40, 1)`；爆头 ×1.7 |
 
-按躯干伤害粗算（不含衰减 / 爆头）：守卫 48 HP 手枪 3 枪 → 2 枪；精锐 84 HP 手枪 4 枪 → 3 枪、冲锋枪 7 发 → 5 发；审判官 380 HP 手枪 18 枪 → 12 枪。`ResolveFiring` 对敌人和可破坏道具都使用 `d->damage`，所以木箱 / 油桶 / 长椅也同步变脆。未改敌人 HP / 伤害、弹药量、掉落与 `headMult`。
+按躯干伤害粗算（不含衰减 / 爆头）：守卫 48 HP 手枪 3 枪 → 2 枪；精锐 84 HP 手枪 4 枪 → 3 枪、冲锋枪 7 发 → 5 发；审判官 380 HP 手枪 18 枪 → 12 枪。`ResolveFiring` 对敌人和可破坏道具都使用 `d->damage`，所以木箱 / 油桶 / 长椅也同步变脆。未改敌人 HP / 伤害、弹药量、掉落与 `headMult`。（以上守卫 / 精锐 / 审判官是 **v2.3 当时的旧敌人**；v2.4 起已换成 6 种僵尸，见下。）
 
 ### 3. 开火画面抖动：开火专用层 + 霰弹 > 冲锋枪 > 手枪
 
@@ -147,6 +147,65 @@
 - 新增 `FEEL TEST`（`autoshot.c` G 段）：`walk=4.80 sprint=7.60 crouch=2.80 jump=6.20 | damage pistol/smg/shotgun=32.0/18.0/16.0x8 | shotShake pistol=0.40 smg=0.44(steady 0.89) shotgun=1.35 | kickDeg=1.16/1.28/3.95 | order=1 aimPure=1 tuned=1`。做法：保存 `g_player` → 依次设武器 / 弹匣 / 清零抖动 / 抬枪口朝天花板 → 调真实 `Player_TestFire()`（`FireWeapon` 全流程）→ 读回冲量；在 12 个时间点比较展示相机与瞄准相机 target 得峰值偏转角；再把 `fireShake` 临时置 0 比较瞄准相机完全相同；最后恢复 `g_player`。`Player_TestFire` 之前没有头文件声明（仅 player.c 内定义），本轮在 `game.h` 补了原型。
 - `tools/run_autoshot.ps1` 的筛选加入 `FEEL TEST`；全部旧断言（INTERACT / HEIGHT / STEP / PROP / LEDGE / ASSET3D / GROUND / PORTAL）保持通过；日志 0 WARNING / ERROR。
 - 文档：`README.md` 新增 v2.3 段与测试日志；`CONTENT_GUIDE.md` weapons 的 `shake` / `damage` 语义与 rules 的 `movement{}` 字段表；`DEVELOPMENT_GUIDE_v2.md` 新增 §4.8、§6 FEEL 回归与踩坑 21–22、§8 已知限制；本文件。
+
+---
+
+## v2.4 敌人 3D 化（2026-12，当前最新）：3D 蒙皮僵尸 / 三种攻击 / 酸液弹
+
+> 用户确认素材方向：“肯定要僵尸”——选择 [vinish.dev Zombie 系列](https://vinish.dev/free-3d-models/zombies)（写实 PS2 风、状态动画最全）。本轮把 8×7 像素图集敌人整体替换为 3D 蒙皮僵尸，总数由 14 增至 18、原型由 3 增至 6；素材调研包已在 `c522040`（`enemy_assets_review/`），本轮为正式接入。
+
+### 1. 素材与许可（CC BY 4.0，新增署名）
+
+- 采用 5 个 GLB：`walker`（Zombie Walker）、`rotten`（Rotten Zombie）、`runner`（Zombie Runner）、`bloated`（Bloated Zombie）、`brute`（Zombie Brute）；放在 `resources/models/enemies/`（walker.glb、rotten.glb、runner.glb、bloated.glb、brute.glb）。BOSS `abomination` 复用 `brute.glb`（scale 1.65、tint 偏红）。`zombie-runner/brute/bloated/rotten` 是调研阶段之后新下载的原始文件；运行时只保留重编码后的 PNG 版（`resources/models/enemies/*.glb`），原始下载源 URL 见 `SOURCES.md`。
+- 每个 GLB：66 根骨、内嵌 8 条动画（`Idle 4.0s / Walk 1.9s / Run 0.72s / Attack 1.4s / Bite 1.7s / Hit 0.9s / Death 3.0s / Scream 2.6s`，60fps 重采样）、贴图内嵌；面数：walker 83,292 / rotten 59,721 / runner 85,780 / bloated 78,382 / brute 64,708。
+- **许可**：vinish.dev 免费 3D 模型为 **CC BY 4.0**，必须署名。署名行逐模型写在 **`resources/models/enemies/SOURCES.md`**（`"Zombie Walker" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0` 等）；README 素材表 & 致谢已同步。
+- **JPEG → PNG**：原 GLB 是内嵌 JPEG 贴图；本仓库 raylib 构建 `SUPPORT_FILEFORMAT_JPG 0`，直接加载会 `IMAGE: Data format not supported` 且模型无贴图。用 `enemy_assets_review/tools/glb_jpeg_to_png.py` 把每张内嵌 JPEG 解码存 PNG 并重写 `images/bufferViews/buffers`（几何 / UV / 骨骼 / 权重 / 动画完全不动），生成本目录 5 个 PNG 版 GLB（3.6–5.6 MB / 个）。原始 JPEG GLB 保留在 `enemy_assets_review/vinish/` 供溯源。
+- 调研时验证过但未采用：KayKit（CC0，Q 版，和暗黑写实不搭）、Lowbit PSX 恐怖角色（CC0，仅 idle/walk/attack）、Quaternius（无贴图 / 蒙皮炸开 / 需 Blender）等，详见 `enemy_assets_review/REPORT.md`。
+
+### 2. 新模块 `src/enemy3d.c`（模型 / 动画 / 绘制）
+
+- 资产表 `s_assets[]`：同一 GLB 路径只加载一次（brute 与 abomination 共享）；`LoadModel` + `LoadModelAnimations`；`GetModelBoundingBox` 取高度；`Enemy3D_LoadAll` 把 `modelIndex`、`clipIdle/Move/Attack/Hit/Death`、`durIdle/...`（`(keyframeCount-1)/60`）写回 `EnemyDef`。`Enemy3D_UnloadAll` 在 `Content_Unload` 释放。
+- `Enemy3D_DrawAll`（`Render_Frame` 3D 阶段，`DrawLevelSprites()` 之后、酸液弹 / 拾取物之前）：按 `Enemy.state / moving / actionTime` 选 clip；**每个敌人画之前立刻** `UpdateModelAnimation(asset->model, anim, seconds*60)`（raylib 6.5 是 CPU 蒙皮，写回共享 Model 顶点缓冲）；`DrawModelEx(model, pos, {0,1,0}, 180° - facingYaw, scale, tint)`（vinish 模型朝 +Z；`facingYaw` 0 = -Z）。受击 `hurtFlash` 把 G/B 压暗 55% 做红闪。死亡后继续用 Death 最后一帧画尸体。
+- raylib 6.5 动画结构是 `keyframeCount / keyframePoses`（没有旧版 `frameCount / fps`）；`UpdateModelAnimation` 的 `Model` 按值传但内部指针指向共享缓冲。细节见 `DEVELOPMENT_GUIDE_v2.md §4.9`。
+
+### 3. `enemy.c`：状态机重写（去图集、去点射、去硬编码）
+
+- 删除 `Enemy_GetFrame / Enemy_GetTexture`、旧 `DrawEnemies` billboard 循环、`EnemyDef.tex / burst / aimTime / shotInterval / spreadDeg / muzzleColor / shotPitch` 等；`Enemy` 删除 `aimTimer / burstLeft / shotInterval / spreadDeg / burstCount / muzzleTimer / painTimer / walkFrame / frameRow / frameCol / frameTimer`，新增 `actionTime / attackHitDone / moving`。
+- 状态机仍 6 个状态：IDLE → CHASE → ATTACK → (cooldown) CHASE；受击 PAIN；死亡 DYING（Death clip，`durDeath` = 3.0s）→ DEAD（尸体定格）。`EST_ATTACK` 按 `actionTime`：前摇转身 → 到 `hitTime` 调 `Enemy_AttackHit` 一次（`attackHitDone`）→ 到 `durAttack/attackAnimSpeed` 回 CHASE + `fireCooldown=cooldown+rand`。`lungeSpeed>0`（runner 5.2）时前摇向玩家前冲。`EST_CHASE`：`hasLOS && dist ≤ attackRange*0.92` 原地等冷却（`moving=false` → idle clip），否则沿用 BFS 距离场 / 软分离 / 侧移；`moving = moved > 0.0004`。
+- **三种通用攻击（`EnemyAttackType`，数据字段 `attackType`）**：
+  - `melee`（walker / rotten / runner）：`hitTime` 判定正面 ±80°（点积≥0.15）、水平距离 ≤ `attackRange+0.35`、LOS → `Player_Damage(damage)` + 血花；runner 用 Bite clip + 前冲。
+  - `slam`（brute / abomination）：落点 = 面前 `slamRadius*0.35`；半径 `slamRadius+0.25`、`|Δy|<2.0`、LOS 内 `Player_Damage`，并 `FX_SpawnDust` 两簇扬尘；前摇长，可走位躲。
+  - `spit`（bloated）：`SpawnBile` 生成 `EnemyProjectile`（最多 32，生命 6s）：从胸口前发射，朝玩家胸口 + 0.45×玩家速度×飞行时间提前量、±2° 散布；每帧 `UpdateEnemyProjectiles` 用线段 vs `World_RaycastFull` / `RayHitsPlayer(R=0.40, 蹲1.38/站1.82)` 取最近命中；命中 / 落地 `SplashBile`：水平半径 `splashRadius+0.25` 且 `|Δy|≤2.4` 的玩家受伤（<0.6m 全额，否则 65%），绿色尘雾；飞行时每 0.035s 撒一粒 `FX_SpawnDust` 拖尾；`Enemy_DrawProjectiles` 三层 `DrawSphereEx`（暗绿壳 / 亮绿 / 淡黄高光）。
+- `Enemy_TakeDamage`：IDLE 被打→CHASE；hp≤0→DYING（`actionTime=0`、`kills++`、`score += def->score`、掉落 / 血雾 / 死亡音 / boss 文案）；否则按 `head || dmg ≥ staggerThreshold || rand%100 < staggerChance` 进入 PAIN（`actionTime=0`、`stateTimer=head?staggerHead:staggerNormal`、`attackHitDone=true` 使本次攻击不结算、`fireCooldown=max(...,0.18)`、受击音）。
+- `Enemy_Raycast` 不变（圆柱 `radius+0.06`、高 `height`、y>80% 身高算爆头）；`ResolveFiring` 不变（手枪 32 / 冲锋枪 18 / 霰弹 16×8 仍有效）。
+
+### 4. 数据 / 关卡 / 文案
+
+- `resources/defs/enemies.json` 全新 6 个原型（旧 guard/elite/inquisitor 删除）：
+  | id | 名称 | 模型 | 攻击 | HP / 移速 / 伤害 / 冷却 |
+  |---|---|---|---|---|
+  | walker | 游荡行尸 | walker.glb | melee（Attack，hitTime 0.62）| 70 / 1.9 / 11 / 1.5s |
+  | rotten | 腐烂行尸 | rotten.glb | melee（Attack，0.60，1.05×）| 46 / 1.65 / 8 / 1.35s |
+  | runner | 疾行尸 | runner.glb | melee + 前冲 5.2（Bite，0.42，1.45×）| 42 / 4.6 / 8 / 0.95s |
+  | bloated | 喷吐尸 | bloated.glb | **spit**（12.5 m/s，溅射 1.9m，射程 13m）| 95 / 1.15 / 12 / 2.6s |
+  | brute | 腐肉暴徒 | brute.glb | **slam**（半径 3.0m）| 260 / 1.45 / 24 / 2.1s |
+  | abomination | 腐潮暴君（BOSS）| brute.glb ×1.65 | **slam**（半径 4.3m，hitTime .66）| 680 / 2.0 / 32 / 1.8s |
+  每个原型带 `radius/height`（碰撞）、`model`、`anims{idle,move,attack,hit,death}`、`hitTime/attackAnimSpeed/hitAnimSpeed/moveAnimSpeed/lungeSpeed/slamRadius/projectileSpeed/splashRadius`、`staggerThreshold/staggerChance/stagger`、`sounds{alert,alertPitch?,attack?,attackPitch?,attackVol?,deathPitch?,pain}`、`lootTable` 等；`abomination` 另有 `boss:true`、`deathMessageKey`。
+- `resources/defs/loot.json`：`drops_guard/elite/inquisitor` → `drops_walker / drops_rotten / drops_runner / drops_bloated / drops_brute / drops_abomination`（掉率见文件；boss 仍必掉 health_l + armor + ammo_smg）。
+- `resources/levels/obsidian_keep.json` 的 `enemies[]`：18 个出生点（大厅 6 / 军械库 3 / 礼拜堂 5 / 圣所高台 4 含 BOSS）。生成器 `tools/import_castle_v1.py` 旧的 `ENEMY_MAP` 正则改为手写 `ZOMBIE_SPAWNS`（同步）。**踩坑**：chapel 的 bloated 起初放在 (84.04,42.9)，`ZOMBIE TEST` 报 `blocked=1 badY=1`（礼拜堂地板 x∈[68.2,83.6]，该点在墙外）；改到 (81.51,43.01) 后通过。
+- 文案：`locale/zh-CN.json → msg.boss_down` 由「审判官倒下了！」改为「腐潮暴君倒下了！」；`python tools/update_glyphs.py` 后 `ui_glyphs.txt` 281→287 个非 ASCII 字形。
+- `FPS.make` 加 `enemy3d.o`（GENERATED / OBJECTS / 规则三处）；`premake` 通配符自动收录。
+
+### 5. 验证与文档
+
+- `tools/run_autoshot.ps1`：compile_exit=0、run_exit=0、日志 0 WARNING / ERROR；旧断言（INTERACT / HEIGHT / STEP / PROP / LEDGE / ASSET3D / GROUND / PORTAL / FEEL）全部保持通过。新增：
+  - `ZOMBIE TEST: types=6 spawns=18 models=5 melee=3 slam=2 spit=1 boss=1 clipsOk=1 blocked=0 badY=0 ok=1`
+  - `ZOMBIE MELEE TEST: hit=1 t=0.65 dmg=11 whiff=1 ok=1`；`ZOMBIE SLAM TEST: hit=1 t=0.75 dmg=24 dodge=1 ok=1`；`ZOMBIE SPIT TEST: proj=1 max=1 spawnT=0.65 hit=1 hitT=1.22 dmg=12.0 ok=1`；`ZOMBIE STATE TEST: pain=1 recover=1 dying=1 killCounted=1 deadHold=1 ok=1`；`ZOMBIE SHOOT TEST: hpBefore=70 hpAfter=38 damageApplied=32 hit=1`。
+  - 这些是真实 `Game_StartNew → Enemy_Spawn → Enemy_UpdateAll(1/60)` 行为测试（不是只查配置）：walker 命中 11 并会挥空；brute AOE 24 可侧移躲；bloated 8m 外 0.65s 吐弹、1.22s 命中 12；受击硬直→恢复→击杀→3.0s Death→DEAD；真实 `Player_TestFire` 手枪命中扣 32。测试放在全部截图之后，不影响展示画面。
+  - 截图 18→20：新增 `shot_19_zombie_horde.png`（大厅 3D 尸群实拍）、`shot_20_bile_spit.png`（喷吐尸酸液弹飞行中）；`shot_09` 机位从 z=14.08 后撤到 z=16.5，避免 3.4m 的 BOSS 糊满屏幕；`shot_03/04/06/07/09` 旧图里的 2D 守卫全部变成 3D 僵尸；`shot_13` 胜利击杀数改为 `totalEnemies=18`、分数 5200。
+  - 性能：本机 raylib CPU 蒙皮实测 walker 1 只 ≈1.15ms / 4 只 ≈2.08ms / 8 只 ≈4.09ms / 12 只 ≈5.73ms（update）；18 只全开 + 真实 `Render_Frame` 120 帧带 VSync 实测平均 16.75ms/帧（60fps）。暂不需要减面。
+- 文档：README v2.4 段（含 3D 僵尸截图 / 玩法 / 素材与许可表新增 vinish.dev CC BY 4.0 行 / 致谢）；`CONTENT_GUIDE.md` enemies.json 全节重写 + 加敌人流程；`DEVELOPMENT_GUIDE_v2.md` 模块表、§4.9、§5 EnemyDef、§6 20 张截图与 v2.4 回归、§7 坑 23–28、§8 限制；本文件。`docs/screenshots/*` 用新 autoshot 输出刷新（hall/chapel/shrine/stairs/brazier/barrel/portal_fixed + 新增 horde/bile）。
+- 未做（边界）：敌人模型不接收世界动态火光的逐像素照明、不做雾；`Scream` clip 未用；无动画混合 / root motion；slam 为 2D 平面 AOE（跳起躲不掉）；所有敌人都是三种攻击的通用组合（没有召唤 / 冲锋撞 / 自爆等新机制）。
 
 ---
 

@@ -8,7 +8,7 @@
   "msg.gate_locked": "铁闸纹丝不动——还缺 {missing} 枚{relic}",
   "msg.all_relics": "已集齐 {need} 枚{relic}——沿大厅北侧石阶而上，开启铁闸！",
   "msg.no_ammo": "弹药耗尽！",
-  "msg.boss_down": "审判官倒下了！",
+    "msg.boss_down": "腐潮暴君倒下了！",
   "pickup.health": "拾取 {name}（生命 +{n}）",
   "pickup.armor": "拾取 {name}（护甲 +{n}）",
   "pickup.ammo": "拾取 {name}（+{n}）",

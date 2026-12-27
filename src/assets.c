@@ -299,7 +299,8 @@ void Assets_InitMeshes(void)
 void Assets_Load(void)
 {
     /* 内容包（resources/game.json）：武器 / 敌人 / 拾取物 / 道具 / 掉落 / 规则 / 文案。
-     * 它自己会按定义加载对应的武器视图、敌人图集与拾取物贴图。 */
+ * 它自己会按定义加载对应的武器视图与拾取物贴图；v2.4 起敌人的 3D 模型 / 动画由
+ * Content_Load 末尾的 Enemy3D_LoadAll 负责（不再有敌人图集）。 */
     Content_Load("game.json");
     SetWindowTitle(Loc_Get("window.title"));
 

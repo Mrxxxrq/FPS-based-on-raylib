@@ -18,21 +18,38 @@
       { "weight": 55, "pickup": "armor" },
       { "weight": 45, "pickup": "health_l" }
     ],
-    "drops_guard": [
-      { "weight": 13, "pickup": "ammo_bullets" },
-      { "weight": 11, "pickup": "health_s" },
+    "drops_walker": [
+      { "weight": 14, "pickup": "ammo_bullets" },
+      { "weight": 12, "pickup": "health_s" },
       { "weight": 6, "pickup": "ammo_shells" },
       { "weight": 6, "pickup": "armor" },
-      { "weight": 64, "pickup": null }
+      { "weight": 62, "pickup": null }
     ],
-    "drops_elite": [
-      { "weight": 20, "pickup": "armor" },
-      { "weight": 20, "pickup": "health_l" },
-      { "weight": 18, "pickup": "ammo_smg" },
+    "drops_rotten": [
+      { "weight": 9, "pickup": "ammo_bullets" },
+      { "weight": 8, "pickup": "health_s" },
+      { "weight": 83, "pickup": null }
+    ],
+    "drops_runner": [
+      { "weight": 12, "pickup": "health_s" },
       { "weight": 10, "pickup": "ammo_shells" },
-      { "weight": 32, "pickup": null }
+      { "weight": 8, "pickup": "ammo_smg" },
+      { "weight": 70, "pickup": null }
     ],
-    "drops_inquisitor": [
+    "drops_bloated": [
+      { "weight": 16, "pickup": "ammo_smg" },
+      { "weight": 14, "pickup": "health_s" },
+      { "weight": 10, "pickup": "armor" },
+      { "weight": 60, "pickup": null }
+    ],
+    "drops_brute": [
+      { "weight": 26, "pickup": "armor" },
+      { "weight": 26, "pickup": "health_l" },
+      { "weight": 20, "pickup": "ammo_shells" },
+      { "weight": 12, "pickup": "ammo_smg" },
+      { "weight": 16, "pickup": null }
+    ],
+    "drops_abomination": [
       { "pickup": "health_l", "offset": [0.7, 0.0, 0.0] },
       { "pickup": "armor", "offset": [-0.7, 0.0, 0.0] },
       { "pickup": "ammo_smg", "offset": [0.0, 0.0, 0.7] }

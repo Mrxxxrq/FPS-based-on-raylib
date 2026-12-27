@@ -1702,8 +1702,9 @@ void World_DrawGroundShadows(void)
         bool found = false;
         float gy = World_GroundY(e->pos.x, e->pos.z, e->pos.y + 0.08f, &found);
         if (!found || fabsf(gy - e->pos.y) > 0.35f) continue;
-        float r = 0.50f * e->scale;
-        float strength = 0.36f;
+        /* v2.4：3D 僵尸的接地阴影按碰撞半径缩放（旧版按精灵 scale 估算 0.5*scale）。 */
+        float r = fmaxf(0.42f, e->radius * 1.55f);
+        float strength = e->scale > 1.2f ? 0.44f : 0.36f;
         SetShaderValue(g_shadowShader, strengthLoc, &strength, SHADER_UNIFORM_FLOAT);
         Matrix m = MatrixMultiply(MatrixScale(r, 1.0f, r), MatrixTranslate(e->pos.x, gy + 0.016f, e->pos.z));
         DrawMesh(quad, mat, m);

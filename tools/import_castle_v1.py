@@ -506,15 +506,39 @@ for m in re.finditer(r"Pickup_Spawn\(([^)]*)\);", spawn):
     x, z = cx * CELL, cz * CELL
     pickups.append({"kind": kind, "pos": r3((x, prop_y(base_y, z), z))})
 
-# --- enemies ---------------------------------------------------------------
-ENEMY_MAP = {"ENEMY_GUARD": "guard", "ENEMY_ELITE": "elite", "ENEMY_INQUISITOR": "inquisitor"}
-enemies = []
-for m in re.finditer(r"Enemy_Spawn\(([^)]*)\);", spawn):
-    a = [s.strip() for s in m.group(1).split(",")]
-    typ = ENEMY_MAP[a[0]]
-    cx, cz, yaw = num(a[1]), num(a[2]), num(a[3])
-    x, z = cx * CELL, cz * CELL
-    enemies.append({"type": typ, "pos": r3((x, prop_y(0.0, z), z)), "yawDeg": f(yaw, 1)})
+# --- enemies (v2.4) --------------------------------------------------------------
+# 旧的守卫 / 精锐 / 审判官（remote hitscan sprite）已被 3D 僵尸群取代。这里手写 18 个
+# 出生点：6 种原型（walker / rotten / runner / bloated / brute / abomination）覆盖
+# 近战挥击、疾行撕咬、砸地 AOE、远程喷吐四种打法；高台用 y=PLATEAU（2.8m）。
+# 坐标沿用旧敌人的合法格心 (cx,cz)，新加的点也都在原有可行走区域内。
+ZOMBIE_SPAWNS = [
+    # 古堡大厅（6）
+    ("walker", 18.5, 21.5, 0.0, 200.0),
+    ("rotten", 22.5, 19.5, 0.0, 270.0),
+    ("walker", 19.5, 16.5, 0.0, 90.0),
+    ("runner", 17.5, 13.5, 0.0, 160.0),
+    ("brute", 23.5, 15.5, 0.0, 210.0),
+    ("bloated", 25.0, 20.45, 0.0, 300.0),
+    # 军械库（3）
+    ("walker", 7.5, 19.5, 0.0, 270.0),
+    ("bloated", 5.5, 16.5, 0.0, 135.0),
+    ("runner", 9.55, 15.9, 0.0, 180.0),
+    # 沉钟礼拜堂（5）
+    ("walker", 33.5, 16.5, 0.0, 170.0),
+    ("runner", 35.5, 21.5, 0.0, 200.0),
+    ("rotten", 33.5, 18.5, 0.0, 180.0),
+    ("brute", 31.7, 22.7, 0.0, 300.0),
+    ("bloated", 37.05, 19.55, 0.0, 250.0),
+    # 黑曜圣所高台（4，含 BOSS 腐潮暴君 abomination）
+    ("abomination", 19.5, 4.5, PLATEAU, 180.0),
+    ("runner", 17.5, 5.5, PLATEAU, 130.0),
+    ("bloated", 22.5, 5.5, PLATEAU, 230.0),
+    ("walker", 21.4, 3.4, PLATEAU, 180.0),
+]
+enemies = [
+    {"type": typ, "pos": r3((cx * CELL, y, cz * CELL)), "yawDeg": yaw}
+    for typ, cx, cz, y, yaw in ZOMBIE_SPAWNS
+]
 
 # ---------------------------------------------------------------------------
 # 6. zones / landmarks / atmosphere

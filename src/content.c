@@ -386,6 +386,14 @@ static void LoadLootTables(const char *path)
 /* ------------------------------------------------------------------------- */
 /* enemies                                                                   */
 /* ------------------------------------------------------------------------- */
+/*
+ * LoadEnemyDefs —— 读取 resources/defs/enemies.json（v2.4：3D 僵尸版）。
+ * 新增字段：model（GLB 路径，相对 resources/）、anims{idle,move,attack,hit,death}（clip 名）、
+ * attackType(melee|slam|spit)、radius/height（碰撞圆柱，米）、hitTime、attackAnimSpeed、
+ * hitAnimSpeed、moveAnimSpeed、lungeSpeed、slamRadius、projectileSpeed、splashRadius、
+ * staggerThreshold / staggerChance、sounds.attack/attackPitch/attackVol。
+ * 模型下标与 clip 下标 / 时长由 Enemy3D_LoadAll 在之后解析并写回。
+ */
 static void LoadEnemyDefs(const char *path)
 {
     g_enemyTypeCount = 0;
@@ -402,33 +410,57 @@ static void LoadEnemyDefs(const char *path)
         e->hp = (float)Json_Num(Json_Get(o, "hp"), 50.0);
         e->speed = (float)Json_Num(Json_Get(o, "speed"), 2.2);
         e->scale = (float)Json_Num(Json_Get(o, "scale"), 1.0);
-        e->attackRange = (float)Json_Num(Json_Get(o, "attackRange"), 15.0);
+        if (!(e->scale > 0.05f)) e->scale = 1.0f;
+        e->radius = (float)Json_Num(Json_Get(o, "radius"), 0.36f * e->scale);
+        e->height = (float)Json_Num(Json_Get(o, "height"), 1.86f * e->scale);
+        e->attackRange = (float)Json_Num(Json_Get(o, "attackRange"), 2.0);
         e->sightRange = (float)Json_Num(Json_Get(o, "sightRange"), 15.0);
         e->damage = (float)Json_Num(Json_Get(o, "damage"), 8.0);
         e->cooldown = (float)Json_Num(Json_Get(o, "cooldown"), 1.5);
-        e->aimTime = (float)Json_Num(Json_Get(o, "aimTime"), 0.4);
-        e->shotInterval = (float)Json_Num(Json_Get(o, "shotInterval"), 0.25);
-        e->spreadDeg = (float)Json_Num(Json_Get(o, "spreadDeg"), 4.0);
         e->alertVol = (float)Json_Num(Json_Get(o, "alertVol"), 0.65);
-        e->burst = (int)Json_Num(Json_Get(o, "burst"), 2);
         e->score = (int)Json_Num(Json_Get(o, "score"), 100);
         e->boss = Json_Bool(Json_Get(o, "boss"), 0) != 0;
         ReadVec3(Json_Get(o, "tint"), e->tint, 1, 1, 1);
-        ReadVec3(Json_Get(o, "muzzleColor"), e->muzzleColor, 1.0f, 0.886f, 0.627f);
-        const char *sheet = Json_Str(Json_Get(o, "sheet"), NULL);
-        if (sheet) e->tex = LoadPointTexture(sheet);
         const JsonValue *snd = Json_Get(o, "sounds");
         e->alertSfx = (SfxId)SfxFromKey(Json_Str(Json_Get(snd, "alert"), "enemy_alert"));
         e->alertPitch = (float)Json_Num(Json_Get(snd, "alertPitch"), 0.0);
-        e->shotPitch = (float)Json_Num(Json_Get(snd, "shotPitch"), 0.0);
         e->deathPitch = (float)Json_Num(Json_Get(snd, "deathPitch"), 0.0);
         e->painSound = Json_Bool(Json_Get(snd, "pain"), 1) != 0;
+        {
+            const char *akey = Json_Str(Json_Get(snd, "attack"), NULL);
+            e->attackSfx = akey ? (SfxId)SfxFromKey(akey) : (SfxId)-1;
+            e->attackPitch = (float)Json_Num(Json_Get(snd, "attackPitch"), 1.0);
+            e->attackVol = (float)Json_Num(Json_Get(snd, "attackVol"), 0.5);
+        }
         const JsonValue *st = Json_Get(o, "stagger");
-        e->staggerNormal = (float)Json_Num(Json_Get(st, "normal"), 0.24);
-        e->staggerHead = (float)Json_Num(Json_Get(st, "head"), 0.34);
+        e->staggerNormal = (float)Json_Num(Json_Get(st, "normal"), 0.30);
+        e->staggerHead = (float)Json_Num(Json_Get(st, "head"), 0.45);
+        e->staggerThreshold = (float)Json_Num(Json_Get(o, "staggerThreshold"), 20.0);
+        e->staggerChance = (int)Json_Num(Json_Get(o, "staggerChance"), 30);
         CopyStr(e->deathMessageKey, sizeof(e->deathMessageKey), Json_Str(Json_Get(o, "deathMessageKey"), ""));
         ReadVec3(Json_Get(o, "deathMessageColor"), e->deathMessageColor, 1.0f, 0.84f, 0.47f);
         e->lootTable = Content_FindLootTable(Json_Str(Json_Get(o, "lootTable"), ""));
+
+        /* ---- 3D 模型 / 动画 ---- */
+        CopyStr(e->modelPath, sizeof(e->modelPath), Json_Str(Json_Get(o, "model"), ""));
+        e->modelIndex = -1;
+        e->clipIdle = e->clipMove = e->clipAttack = e->clipHit = e->clipDeath = -1;
+        const JsonValue *an = Json_Get(o, "anims");
+        CopyStr(e->animIdle, sizeof(e->animIdle), Json_Str(Json_Get(an, "idle"), "Idle"));
+        CopyStr(e->animMove, sizeof(e->animMove), Json_Str(Json_Get(an, "move"), "Walk"));
+        CopyStr(e->animAttack, sizeof(e->animAttack), Json_Str(Json_Get(an, "attack"), "Attack"));
+        CopyStr(e->animHit, sizeof(e->animHit), Json_Str(Json_Get(an, "hit"), "Hit"));
+        CopyStr(e->animDeath, sizeof(e->animDeath), Json_Str(Json_Get(an, "death"), "Death"));
+        const char *at = Json_Str(Json_Get(o, "attackType"), "melee");
+        e->attackType = strcmp(at, "slam") == 0 ? ENEMY_ATTACK_SLAM : (strcmp(at, "spit") == 0 ? ENEMY_ATTACK_SPIT : ENEMY_ATTACK_MELEE);
+        e->hitTime = (float)Json_Num(Json_Get(o, "hitTime"), 0.55);
+        e->attackAnimSpeed = (float)Json_Num(Json_Get(o, "attackAnimSpeed"), 1.0);
+        e->hitAnimSpeed = (float)Json_Num(Json_Get(o, "hitAnimSpeed"), 1.0);
+        e->moveAnimSpeed = (float)Json_Num(Json_Get(o, "moveAnimSpeed"), 1.0);
+        e->lungeSpeed = (float)Json_Num(Json_Get(o, "lungeSpeed"), 0.0);
+        e->slamRadius = (float)Json_Num(Json_Get(o, "slamRadius"), 2.8);
+        e->projectileSpeed = (float)Json_Num(Json_Get(o, "projectileSpeed"), 12.0);
+        e->splashRadius = (float)Json_Num(Json_Get(o, "splashRadius"), 1.8);
     }
     Json_Free(root);
 }
@@ -630,6 +662,9 @@ int Content_Load(const char *manifestPath)
             TraceLog(LOG_WARNING, "Content: prop type '%s' references unknown model asset '%s'", pt->id, pt->modelId);
         }
     }
+    /* 3D 敌人模型 + 骨骼动画（v2.4）：enemy defs 已读完、GL 上下文就绪。模型 / clip 的
+     * 下标与时长写回 EnemyDef；失败只记录 ERROR，不会让进程崩溃。 */
+    Enemy3D_LoadAll();
     s_loaded = true;
     TraceLog(LOG_INFO, "Content pack loaded: locale=%d weapons=%d enemies=%d pickups=%d propTypes=%d lootTables=%d objectives=%d",
              s_locCount, g_weaponCount, g_enemyTypeCount, g_pickupTypeCount, g_propTypeCount, g_lootTableCount, s_objectiveCount);
@@ -646,7 +681,7 @@ void Content_Unload(void)
         if (w->texUI.id) UnloadTexture(w->texUI);
     }
     for (int i = 0; i < g_pickupTypeCount; i++) if (g_pickupTypes[i].tex.id) UnloadTexture(g_pickupTypes[i].tex);
-    for (int i = 0; i < g_enemyTypeCount; i++) if (g_enemyDefs[i].tex.id) UnloadTexture(g_enemyDefs[i].tex);
+    Enemy3D_UnloadAll();
     Assets3D_Unload();
     g_weaponCount = g_pickupTypeCount = g_enemyTypeCount = 0;
     s_loaded = false;

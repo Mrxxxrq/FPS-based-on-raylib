@@ -124,6 +124,7 @@ GENERATED += $(OBJDIR)/autoshot.o
 GENERATED += $(OBJDIR)/content.o
 GENERATED += $(OBJDIR)/dev.o
 GENERATED += $(OBJDIR)/enemy.o
+GENERATED += $(OBJDIR)/enemy3d.o
 GENERATED += $(OBJDIR)/fx.o
 GENERATED += $(OBJDIR)/game.o
 GENERATED += $(OBJDIR)/hud.o
@@ -142,6 +143,7 @@ OBJECTS += $(OBJDIR)/autoshot.o
 OBJECTS += $(OBJDIR)/content.o
 OBJECTS += $(OBJDIR)/dev.o
 OBJECTS += $(OBJDIR)/enemy.o
+OBJECTS += $(OBJDIR)/enemy3d.o
 OBJECTS += $(OBJDIR)/fx.o
 OBJECTS += $(OBJDIR)/game.o
 OBJECTS += $(OBJDIR)/hud.o
@@ -233,6 +235,9 @@ $(OBJDIR)/dev.o: src/dev.c
 	@echo "$(notdir $<)"
 	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
 $(OBJDIR)/enemy.o: src/enemy.c
+	@echo "$(notdir $<)"
+	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
+$(OBJDIR)/enemy3d.o: src/enemy3d.c
 	@echo "$(notdir $<)"
 	$(SILENT) $(CC) $(ALL_CFLAGS) $(FORCE_INCLUDE) -o "$@" -MF "$(@:%.o=%.d)" -c "$<"
 $(OBJDIR)/fx.o: src/fx.c

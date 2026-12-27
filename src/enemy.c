@@ -1,58 +1,63 @@
 /*
  * =============================================================================
- *  黑曜堡 · OBSIDIAN KEEP —— 敌人 AI 与精灵动画（src/enemy.c）
+ *  黑曜堡 · OBSIDIAN KEEP —— 敌人 AI、攻击结算与酸液弹（src/enemy.c，v2.4）
  * =============================================================================
+ *  v2.4：敌人从「8 方向 × 7 行像素图集」换成 3D 蒙皮僵尸（模型 / 动画见 enemy3d.c，
+ *  外观数据在 resources/defs/enemies.json、模型在 resources/models/enemies/）。本文件
+ *  不再画精灵，也不再按名字特判任何敌人；一切行为由 EnemyDef 的通用字段驱动：
  *
- *  敌人三类（EnemyType → g_enemyDefs[] 属性表）：
- *    ENEMY_GUARD      守卫        48 HP，速度 2.25，2 连发，得分 100
- *    ENEMY_ELITE      精锐守卫    84 HP，速度 2.65，3 连发，得分 250
- *    ENEMY_INQUISITOR 审判官(BOSS) 380 HP，体型 1.72×，5 连发，得分 1000
- *  所有敌人共用同一套 8 方向精灵图集（守卫用 g_texEnemyGuard，精锐 / 审判官用
- *  g_texEnemyElite），Enemy_GetFrame 按「朝向相对相机 yaw」+ 状态 + 行走帧选格。
+ *  原型（6 种，见 resources/defs/enemies.json）：
+ *    walker / rotten        近战挥击（melee）：贴脸后原地挥击，命中判定面前玩家
+ *    runner                 疾行撕咬（melee + lungeSpeed）：高速冲刺，ATTACK 前冲一小段
+ *    brute / abomination    砸地（slam）：AOE 半径 slamRadius，前摇长、可走位躲开
+ *    bloated                远程喷吐（spit）：生成酸液弹，直击 / 溅射伤害
  *
- *  AI 状态机（EnemyState）：
- *    EST_IDLE   原地左右张望（homeYaw ± 0.28rad）；玩家进入视野（hasLOS 且距离
- *               < sightRange）或贴脸 2.6m 内，或听到枪声（Enemy_AlertNoise）→ CHASE；
- *    EST_CHASE  有视线且在攻击距离内：站定等待 fireCooldown 结束 → ATTACK；
- *               有视线但太远：朝玩家直线走；无视线：沿 BFS 距离场（Enemy_RebuildField，
- *               以玩家所在格为源点）走向值最小的相邻格；被卡住时侧向绕行；
- *               同时用软分离力避免与同伴重叠；
- *    EST_ATTACK 先瞄准 aimTime，再按 shotInterval 连发 burstCount 发后回 CHASE（进入冷却）；
- *               期间若失去视线且距离 > 2.2m 立即回 CHASE；
- *    EST_PAIN   受击硬直（爆头 0.34s / 普通 0.24s，审判官 0.22s），打断点射，结束后回 CHASE；
- *    EST_DYING  0.62s 倒地动画（帧 5,0..5），完成后转 DEAD；
- *    EST_DEAD   尸体帧（5,5），不再更新。
- *  玩家阵亡后全体强制回到 IDLE 并恢复出生朝向（"驻军解散"）。
+ *  AI 状态机（EnemyState，只有 6 个状态）：
+ *    EST_IDLE    原地待机（Idle clip 循环，身体绕 homeYaw 小幅张望）。玩家进入视线且
+ *                距离 < sightRange、或贴脸 < 2.4m、或听到枪声（Enemy_AlertNoise）→ CHASE。
+ *    EST_CHASE   有视线且 dist ≤ attackRange*0.92：站定等 fireCooldown 结束后进入 ATTACK；
+ *                否则朝玩家直线走；无视线沿 BFS 距离场（Enemy_RebuildField）走向值最小的
+ *                相邻格；卡住时侧向绕一步；同伴之间软分离。移动时 Enemy.moving=true。
+ *    EST_ATTACK  actionTime 从 0 累计：
+ *                  · 前摇（< hitTime）期间持续转身朝向玩家；lungeSpeed>0 时向玩家前冲；
+ *                  · actionTime 越过 hitTime 的瞬间结算一次（attackHitDone=true）：
+ *                      melee → 玩家在攻击距离 +0.35m 内且位于正面 ±80° → Player_Damage；
+ *                      slam  → 面前落点 slamRadius 内全部受伤 + 扬尘；
+ *                      spit  → 生成一枚酸液弹（见下）；
+ *                  · actionTime ≥ durAttack/attackAnimSpeed → 回 CHASE，进入 cooldown。
+ *    EST_PAIN    受击硬直：播放 Hit clip（actionTime 从 0 起）；stateTimer 归零 → CHASE。
+ *                进入条件：爆头 / 单发伤害 ≥ staggerThreshold / 按 staggerChance 概率。
+ *    EST_DYING   Death clip 一次，actionTime ≥ durDeath → EST_DEAD；期间不计入击杀 / 不挡射线。
+ *    EST_DEAD    尸体定格 Death 末帧，不再更新（仍绘制）。
  *
- *  命中判定（玩家打敌人）：
- *    Enemy_Raycast —— 每个敌人视为竖直圆柱（半径 radius+0.06，高 height），沿射线求交；
- *    命中高度 > 身高 80% 判为爆头（outHead = true），由 player.c 乘爆头倍率。
- *  敌人开火（EnemyFireShot）：
- *    从敌人眼睛（身高 82%）朝玩家胸口发射，散布为三角分布（多数准、偶尔偏），
- *    World_Raycast 求墙/道具阻挡距离，再用 RayHitsPlayer（玩家竖直圆柱，蹲下 1.38m /
- *    站立 1.82m）判断是否命中；命中则 Player_Damage（距离 > 22m 衰减到 72%），
- *    无论命中与否都生成曳光、火花 / 弹孔、枪口火光与枪声。
+ *  命中判定（玩家 → 敌人）：Enemy_Raycast，敌人视为竖直圆柱（半径 radius+0.06、高 height），
+ *  命中高度 > 80% 身高记为爆头（攻击仍由 player.c 计算伤害倍率）。
  *
- *  死亡（Enemy_TakeDamage 中 hp<=0）：
- *    立即进入 DYING、kills++、score += 得分、播放死亡音效（审判官音高 0.62）、
- *    血雾、Pickup_DropLoot 掉落、审判官额外弹提示"审判官倒下了！"。
+ *  酸液弹（EnemyProjectile，只由 ENEMY_ATTACK_SPIT 生成）：
+ *    · 从攻击者胸口朝玩家（带 0.45 的速度提前量与 ±2° 散布）发射，速度 projectileSpeed；
+ *    · 每帧做线段 vs 场景射线 World_Raycast 与线段 vs 玩家圆柱（RayHitsPlayer）取最近命中；
+ *    · 撞墙 / 撞玩家 / 生命周期结束 → 在命中点按 splashRadius 做一次范围伤害（近心全额，
+ *      边缘 65%），生成绿色尘雾；平时留下绿色粒子拖尾（FX_SpawnDust）。
  *
  *  调用关系：
  *    Level_ReloadLayoutAndSpawn → Enemy_ResetAll / Enemy_Spawn
- *    Game_Update（STATE_PLAYING）→ Enemy_UpdateAll(dt)
+ *    Game_Update（STATE_PLAYING）→ Enemy_UpdateAll(dt)（AI + 酸液弹）
  *    Player ResolveFiring → Enemy_Raycast → Enemy_TakeDamage
- *    Player FireWeapon → Enemy_AlertNoise（枪声惊动附近 IDLE 敌人）
- *    Render_Frame → Enemy_GetFrame / Enemy_GetTexture 绘制精灵
- *    QA / 测试 → Enemy_GetBoss
+ *    Player FireWeapon → Enemy_AlertNoise
+ *    Render_Frame → Enemy3D_DrawAll（模型）/ Enemy_DrawProjectiles（酸液弹）
  * =============================================================================
  */
 #include "game.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
+
+#define MAX_ENEMY_PROJECTILES 32
 
 Enemy g_enemies[MAX_ENEMIES];
 int g_enemyCount = 0;
+static EnemyProjectile s_projectiles[MAX_ENEMY_PROJECTILES];
 
 /* RandF —— [a,b) 随机浮点（本文件内部工具） */
 static float RandF(float a, float b)
@@ -66,7 +71,7 @@ static float ClampF(float v, float lo, float hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-/* WrapAngle —— 把弧度角折回 (-PI, PI]，供朝向差 / 相对角计算使用 */
+/* WrapAngle —— 把弧度角折回 (-PI, PI] */
 static float WrapAngle(float a)
 {
     while (a > PI_F) a -= TAU;
@@ -75,16 +80,13 @@ static float WrapAngle(float a)
 }
 
 /* Yaw convention: 0 = north (-Z), positive turns clockwise towards east (+X). */
-/*
- * YawTo —— 从 from 指向 to 的偏航角（弧度）。约定：0 = 北(-Z)，正 = 顺时针向 +X（东），
- * 与 Player.yaw 及精灵 8 方向列的约定一致。
- */
+/* YawTo —— 从 from 指向 to 的偏航角（弧度），与 Player.yaw 约定一致 */
 static float YawTo(Vector3 from, Vector3 to)
 {
     return atan2f(to.x - from.x, -(to.z - from.z));
 }
 
-/* TurnToward —— 朝目标角按最大步进 maxStep（弧度）平滑转身，返回新角度 */
+/* TurnToward —— 朝目标角按最大步进 maxStep（弧度）平滑转身 */
 static float TurnToward(float cur, float target, float maxStep)
 {
     float diff = WrapAngle(target - cur);
@@ -93,22 +95,26 @@ static float TurnToward(float cur, float target, float maxStep)
     return WrapAngle(cur + diff);
 }
 
+/* 敌人前方单位向量（水平面）：yaw 0 = -Z */
+static Vector3 EnemyForward(float yaw)
+{
+    return (Vector3){ sinf(yaw), 0.0f, -cosf(yaw) };
+}
+
 /* ------------------------------------------------------------------------- */
 /* Lifecycle                                                                 */
 /* ------------------------------------------------------------------------- */
-/* Enemy_ResetAll —— 清空全部敌人槽位与计数（Level_ReloadLayoutAndSpawn 调用） */
 void Enemy_ResetAll(void)
 {
     memset(g_enemies, 0, sizeof(g_enemies));
+    memset(s_projectiles, 0, sizeof(s_projectiles));
     g_enemyCount = 0;
 }
 
 /*
  * Enemy_Spawn —— 在脚底世界坐标 pos 生成一名敌人，初始朝向 yawDeg（度）。
- * 从 g_enemies[] 找第一个 active == false 的槽位；按 g_enemyDefs[type] 填入属性，
- * 半径 = 0.36*scale，身高 = 1.86*scale；随机化冷却、待机摆动相位与动画相位。
- * 位置高度会吸附到脚下可行走面（圣所高台上的敌人因此自动位于 +2.8 m）。
- * 返回：false = 类型非法或敌人池已满（MAX_ENEMIES 40）。
+ * 属性全部取自 g_enemyDefs[type]（v2.4：radius / height 直接来自 JSON，不再由 scale 推导），
+ * 位置高度吸附到脚下可行走面（高台敌人自动落在 +2.8m）。返回 false = 类型非法或池满。
  * 调用者：level.c 的 Level_ReloadLayoutAndSpawn()。
  */
 bool Enemy_Spawn(EnemyType type, Vector3 pos, float yawDeg)
@@ -135,26 +141,26 @@ bool Enemy_Spawn(EnemyType type, Vector3 pos, float yawDeg)
     e->hp = e->maxHp = def->hp;
     e->speed = def->speed;
     e->scale = def->scale;
-    e->radius = 0.36f * def->scale;
-    e->height = 1.86f * def->scale;
+    e->radius = def->radius > 0.0f ? def->radius : 0.36f * def->scale;
+    e->height = def->height > 0.0f ? def->height : 1.86f * def->scale;
     e->attackRange = def->attackRange;
     e->damage = def->damage;
-    e->fireCooldown = 0.25f + RandF(0.0f, 0.55f);
-    e->burstCount = def->burst;
-    e->shotInterval = def->shotInterval;
-    e->spreadDeg = def->spreadDeg;
-    e->burstLeft = 0;
-    e->aimTimer = 0.0f;
-    e->idleYawOffset = (float)(rand() % 628) * 0.01f;
-    e->animTime = (float)(rand() % 100) * 0.01f;
-    e->walkFrame = 0;
-    e->frameRow = 0;
-    e->frameCol = 0;
+    e->fireCooldown = 0.30f + RandF(0.0f, 0.55f);
+    e->actionTime = 0.0f;
+    e->attackHitDone = false;
+    e->moving = false;
+    e->animTime = RandF(0.0f, 3.0f);
+    e->idleYawOffset = RandF(0.0f, 3.0f);   /* 待机 / 移动循环的随机相位（秒） */
+    e->stateTimer = 0.0f;
+    e->hurtFlash = 0.0f;
+    e->alertSoundTimer = 0.0f;
+    e->didAlertSound = false;
+    e->countedKill = false;
     g_enemyCount++;
     return true;
 }
 
-/* Enemy_GetBoss —— 找到仍存活的审判官（非 DEAD / DYING），没有则返回 NULL（测试 / HUD 用） */
+/* Enemy_GetBoss —— 找到仍存活的 boss 原型敌人（非 DEAD / DYING），没有返回 NULL */
 Enemy *Enemy_GetBoss(void)
 {
     for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -164,75 +170,9 @@ Enemy *Enemy_GetBoss(void)
     return NULL;
 }
 
-/* Enemy_GetTexture —— 取该敌人原型（enemies.json → sheet）的 8×7 精灵图集。 */
-Texture2D Enemy_GetTexture(EnemyType type)
-{
-    if (type < 0 || type >= g_enemyTypeCount) return g_enemyDefs[0].tex;
-    return g_enemyDefs[type].tex;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Sprite frames                                                             */
-/* ------------------------------------------------------------------------- */
-/*
- * Enemy_GetFrame —— 由敌人状态推导当前应显示的图集行列 (row, col)。
- *
- * 图集布局（8 方向列 × 状态行）：
- *   列：根据 (facingYaw - g_spriteViewYaw) 归一化到 8 个方向之一，方向列 = (idx+4)&7，
- *       即"敌人朝向相对相机的方向"决定看得到正面 / 侧面 / 背面；
- *   行：0 待机；1..4 行走帧（walkFrame）；5 倒地 / 受击（DYING 用列 0..5 播倒地动画，
- *       PAIN 用列 1，DEAD 用 5,5）；6 攻击（列 2 为枪口火光帧，列 1 为普通举枪）。
- * 调用者：Render_Frame（绘制敌人精灵时）。
- */
-void Enemy_GetFrame(const Enemy *e, int *row, int *col)
-{
-    int r = 0, c = 0;
-
-    /* Pick the facing column (8 directions) relative to the camera/view yaw. */
-    float rel = WrapAngle(e->facingYaw - g_spriteViewYaw);
-    if (rel < 0.0f) rel += TAU;
-    int idx = (int)floorf(rel / (PI_F / 4.0f) + 0.5f) & 7;
-    int dirCol = (idx + 4) & 7;
-    c = dirCol;
-
-    switch (e->state) {
-        case EST_DEAD:
-            r = 5; c = 5; break;
-        case EST_DYING: {
-            int f = (int)(e->animTime / 0.10f);
-            if (f < 0) f = 0;
-            if (f > 5) f = 5;
-            r = 5; c = f; break;
-        }
-        case EST_PAIN:
-            r = 5; c = 1; break;
-        case EST_ATTACK:
-            r = 6;
-            c = (e->muzzleTimer > 0.0f) ? 2 : 1;
-            break;
-        case EST_CHASE:
-            r = e->walkFrame;
-            if (r < 0) r = 0;
-            if (r > 4) r = 4;
-            break;
-        case EST_IDLE:
-        default:
-            r = 0; break;
-    }
-    if (row) *row = r;
-    if (col) *col = c;
-}
-
 /* ------------------------------------------------------------------------- */
 /* Distance field (BFS from the player's cell)                               */
 /* ------------------------------------------------------------------------- */
-/*
- * Enemy_RebuildField —— 以玩家位置为目标做 4 邻域 BFS，生成全图步数距离场 dist[y][x]。
- *
- * 细节：目标格不可走时尝试 8 邻域找最近可走格；不可达格保持 -1；
- *       每帧由 Enemy_UpdateAll 重建一次（40×36=1440 格，开销很小），
- *       供所有敌人在失去视线时沿距离场下坡寻路。
- */
 void Enemy_RebuildField(Vector3 target, int dist[MAP_H][MAP_W])
 {
     static int qx[MAP_W * MAP_H], qy[MAP_W * MAP_H];
@@ -282,7 +222,7 @@ void Enemy_RebuildField(Vector3 target, int dist[MAP_H][MAP_W])
 /*
  * Enemy_Raycast —— 射线 vs 全部存活敌人的竖直圆柱（半径 radius+0.06），返回最近命中者。
  * 输出：outDist 命中距离；outHead 命中高度是否 > 身高 80%（爆头）；outPoint 命中点。
- * 说明：忽略 DEAD / DYING；圆柱底部从脚底 +0.05m 起算；返回 NULL 表示未命中任何敌人。
+ * 忽略 DEAD / DYING；圆柱底部从脚底 +0.05m 起算；返回 NULL 表示未命中。
  * 调用者：Player 的 ResolveFiring（每颗弹丸先于墙检测调用，见 player.c）。
  */
 Enemy *Enemy_Raycast(Vector3 origin, Vector3 dir, float maxDist, float *outDist, bool *outHead, Vector3 *outPoint)
@@ -325,10 +265,8 @@ Enemy *Enemy_Raycast(Vector3 origin, Vector3 dir, float maxDist, float *outDist,
 static float s_alertCooldown = 0.0f;
 
 /*
- * PlayAlertSound —— 播放警觉音（守卫 / 精锐用 SFX_ENEMY_ALERT 随机音高，审判官用
- * SFX_INQ_ALERT 音高 0.86）。用 0.16s 全局冷却 s_alertCooldown 防止同时多声叠爆；
- * 音量随距离衰减（30m 外最低 0.10）。调用者：Enemy_UpdateAll（IDLE 醒来）、
- * Enemy_TakeDamage（IDLE 被打醒）。
+ * PlayAlertSound —— 播放警觉音：音量随距离衰减，音高取 EnemyDef.alertPitch（≤0 时随机）。
+ * 用 0.16s 全局冷却 s_alertCooldown 防止同时多声叠爆。
  */
 static void PlayAlertSound(Enemy *e, float dist)
 {
@@ -342,12 +280,8 @@ static void PlayAlertSound(Enemy *e, float dist)
     e->didAlertSound = true;
 }
 
-/* Test an enemy shot against the player's vertical body cylinder. */
-/*
- * RayHitsPlayer —— 判断敌人子弹射线是否命中玩家竖直圆柱（半径 0.40m；
- * 蹲下高度 1.38m / 站立 1.82m，底面从脚底 +0.05m 起）。命中时写 outT 并返回 true。
- * 调用者：EnemyFireShot。
- */
+/* 线段与玩家竖直圆柱求交（半径 0.40m；蹲 1.38m / 站 1.82m，底从脚底 +0.05m 起）。
+ * 命中写 outT 并返回 true。用于酸液弹直击判定。 */
 static bool RayHitsPlayer(Vector3 o, Vector3 d, float maxT, float *outT)
 {
     const float R = 0.40f;
@@ -371,71 +305,196 @@ static bool RayHitsPlayer(Vector3 o, Vector3 d, float maxT, float *outT)
     return false;
 }
 
-/*
- * EnemyFireShot —— 敌人开一枪（点射中的一发）。
- *
- * 步骤：
- *   1) 计算朝玩家胸口的方向，叠加三角分布的水平 / 垂直散布（大多接近准星，偶尔打偏）；
- *   2) World_Raycast 求场景（墙 + 道具）阻挡距离 tw；
- *   3) RayHitsPlayer 在 [0, tw-0.02] 内判断是否打中玩家：命中 → Player_Damage
- *      （>22m 衰减 72%），生成曳光与血雾；否则若打中墙体 → 曳光 + 火花 + 弹孔；
- *   4) 置 muzzleTimer = 0.09 驱动精灵火光帧，播放 SFX_ENEMY_SHOT（审判官音高 0.70）。
- * 调用者：Enemy_UpdateAll 的 EST_ATTACK 分支。
- */
-static void EnemyFireShot(Enemy *e, const EnemyDef *def, Vector3 eye, Vector3 pchest, float dist)
+/* ------------------------------------------------------------------------- */
+/* Enemy projectiles (bile, v2.4)                                            */
+/* ------------------------------------------------------------------------- */
+int Enemy_ProjectileCount(void) { return MAX_ENEMY_PROJECTILES; }
+const EnemyProjectile *Enemy_ProjectileAt(int i)
 {
-    Vector3 base = Vector3Normalize(Vector3Subtract(pchest, eye));
-    float baseYaw = atan2f(base.x, -base.z);
-    float basePitch = asinf(ClampF(base.y, -1.0f, 1.0f));
-    float sp = def->spreadDeg * DEG2RAD;
-    /* triangular distribution: mostly accurate, occasional wild shots */
-    float oy = (RandF(0.0f, 1.0f) + RandF(0.0f, 1.0f) - 1.0f) * sp;
-    float op = (RandF(0.0f, 1.0f) + RandF(0.0f, 1.0f) - 1.0f) * sp * 0.75f;
-    float yaw = baseYaw + oy;
-    float pitch = ClampF(basePitch + op, -1.45f, 1.45f);
-    Vector3 dir = { sinf(yaw) * cosf(pitch), sinf(pitch), -cosf(yaw) * cosf(pitch) };
+    if (i < 0 || i >= MAX_ENEMY_PROJECTILES) return NULL;
+    return &s_projectiles[i];
+}
 
-    const float range = 46.0f;
-    bool hit = false, wall = false;
-    float tw = World_Raycast(eye, dir, range, &hit, &wall, NULL);
-    float tHit = 0.0f;
-    bool phit = RayHitsPlayer(eye, dir, tw - 0.02f, &tHit);
-    Vector3 end;
-    if (phit) end = (Vector3){ eye.x + dir.x * tHit, eye.y + dir.y * tHit, eye.z + dir.z * tHit };
-    else if (hit) end = (Vector3){ eye.x + dir.x * tw, eye.y + dir.y * tw, eye.z + dir.z * tw };
-    else end = (Vector3){ eye.x + dir.x * range, eye.y + dir.y * range, eye.z + dir.z * range };
+static const Color BILE_COLOR = { 120, 205, 70, 255 };
 
-    Vector3 muz = { e->pos.x + dir.x * 0.42f * e->scale, e->pos.y + e->height * 0.68f, e->pos.z + dir.z * 0.42f * e->scale };
-    if (phit) {
-        float falloff = dist > 22.0f ? 0.72f : 1.0f;
-        Player_Damage(e->damage * falloff, e->pos);
-        FX_AddTracer(muz, end, (Color){ 255, 168, 84, 255 }, 0.055f);
-        FX_SpawnBlood(end, (Vector3){ -dir.x, 0.2f, -dir.z }, 2);
-    } else if (hit) {
-        FX_AddTracer(muz, end, (Color){ 255, 190, 110, 255 }, 0.055f);
-        Vector3 n = { -dir.x, -dir.y, -dir.z };
-        FX_SpawnSparks(end, n, 2, (Color){ 255, 180, 90, 255 }, false);
-        FX_SpawnImpact(end, n, n.y > .25f, false);
+/*
+ * SpawnBile —— 生成一枚朝玩家飞行的酸液弹。
+ *   起点 = 攻击者胸口前 0.75*radius；目标 = 玩家胸口 + 0.45 倍速度提前量；±2° 随机散布。
+ *   写入 s_projectiles[] 的一个空槽；没有空槽时静默丢弃（不会崩）。
+ */
+static void SpawnBile(const Enemy *e, const EnemyDef *def, float dist)
+{
+    int slot = -1;
+    for (int i = 0; i < MAX_ENEMY_PROJECTILES; i++) if (!s_projectiles[i].active) { slot = i; break; }
+    if (slot < 0) return;
+    Vector3 f = EnemyForward(e->facingYaw);
+    Vector3 origin = { e->pos.x + f.x * def->radius * 0.80f, e->pos.y + e->height * 0.80f, e->pos.z + f.z * def->radius * 0.80f };
+    Vector3 target = { g_player.pos.x, g_player.pos.y + (g_player.crouch ? 0.95f : 1.25f), g_player.pos.z };
+    float speed = def->projectileSpeed > 1.0f ? def->projectileSpeed : 12.0f;
+    float eta = dist / speed;
+    target.x += g_player.vx * eta * 0.45f;
+    target.z += g_player.vz * eta * 0.45f;
+    Vector3 dir = Vector3Normalize(Vector3Subtract(target, origin));
+    float baseYaw = atan2f(dir.x, -dir.z);
+    float basePitch = asinf(ClampF(dir.y, -1.0f, 1.0f));
+    float yaw = baseYaw + RandF(-2.0f, 2.0f) * DEG2RAD;
+    float pitch = ClampF(basePitch + RandF(-1.2f, 1.2f) * DEG2RAD, -1.2f, 1.2f);
+    dir = (Vector3){ sinf(yaw) * cosf(pitch), sinf(pitch), -cosf(yaw) * cosf(pitch) };
+
+    EnemyProjectile *p = &s_projectiles[slot];
+    memset(p, 0, sizeof(*p));
+    p->active = true;
+    p->pos = origin;
+    p->vel = Vector3Scale(dir, speed);
+    p->radius = 0.16f;
+    p->splashRadius = def->splashRadius > 0.2f ? def->splashRadius : 1.8f;
+    p->damage = e->damage;
+    p->age = 0.0f;
+    p->maxAge = 6.0f;
+    p->trailTimer = 0.0f;
+    p->color = BILE_COLOR;
+    FX_SpawnDust(origin, 3, (Color){ 130, 200, 80, 150 });
+}
+
+/* 酸液在 at 处溅开：水平距离 splashRadius 内、垂直差 2.2m 内的玩家受伤（近心全额 / 边缘 65%），
+ * 并撒一圈绿色尘雾。无论是否命中都产生视觉效果。 */
+static void SplashBile(const EnemyProjectile *p, Vector3 at)
+{
+    if (!g_player.dead) {
+        float dx = g_player.pos.x - at.x, dz = g_player.pos.z - at.z;
+        float d = sqrtf(dx * dx + dz * dz);
+        bool inRange = d <= p->splashRadius + 0.25f;
+        float pyc = g_player.pos.y + 0.9f;
+        if (inRange && fabsf(pyc - at.y) <= 2.4f) {
+            float dmg = p->damage * (d < 0.6f ? 1.0f : 0.65f);
+            Player_Damage(dmg, at);
+        }
     }
-    e->muzzleTimer = 0.09f;
-    float vol = ClampF(1.0f - dist / 36.0f, 0.10f, 0.78f) * def->alertVol + 0.10f;
-    float pitchS = (def->shotPitch > 0.0f) ? def->shotPitch : RandF(0.92f, 1.06f);
-    Assets_PlaySfxPitch(SFX_ENEMY_SHOT, vol, pitchS);
+    FX_SpawnDust(at, 12, (Color){ 105, 185, 70, 150 });
+    FX_SpawnDust(at, 5, (Color){ 170, 225, 100, 110 });
 }
 
 /*
- * Enemy_TakeDamage —— 对敌人造成一次伤害（由 Player 子弹命中后调用）。
- *
- * 流程：
- *   1) 非法 / 已死敌人直接忽略；扣血、置 hurtFlash = 0.14（闪白）；
- *   2) 处于 IDLE 被打 → 立刻转 CHASE 并播警觉音；
- *   3) hp <= 0 → 进入 EST_DYING（清空点射与火光）、kills++、score += 类型得分、
- *      按距离播放死亡音效（审判官 0.62 低吼）、血雾 10 颗、Pickup_DropLoot 掉落；
- *      审判官死亡额外弹消息；
- *   4) 否则计算受击硬直：爆头 / 单发 >= 20 / 30% 概率会打断点射，进入 EST_PAIN
- *      （爆头 0.34s，普通 0.24s，审判官 0.22s），并播 SFX_ENEMY_PAIN（非审判官）。
- * 参数：dmg 已乘爆头倍率后的伤害（倍率在 player.c 计算）；head 是否爆头；dir 子弹方向。
- * 注意：oneShot 开发者选项不在这里处理，而是 player.c 直接把 dmg 设为 99999。
+ * UpdateEnemyProjectiles —— 每帧推进所有酸液弹（线段连续检测，不穿墙）：
+ *   1) 过期 → 失效；2) 以旧位置→新位置为线段，World_Raycast 求墙 / 道具命中距离，
+ *   RayHitsPlayer 求玩家命中距离，取最近者结算；3) 否则移动到新位置并留下拖尾粒子。
+ */
+static void UpdateEnemyProjectiles(float dt)
+{
+    if (dt <= 0.0f) return;
+    for (int i = 0; i < MAX_ENEMY_PROJECTILES; i++) {
+        EnemyProjectile *p = &s_projectiles[i];
+        if (!p->active) continue;
+        p->age += dt;
+        if (p->age > p->maxAge) { p->active = false; continue; }
+        Vector3 old = p->pos;
+        Vector3 next = Vector3Add(old, Vector3Scale(p->vel, dt));
+        Vector3 seg = Vector3Subtract(next, old);
+        float len = Vector3Length(seg);
+        if (len < 1e-5f) continue;
+        Vector3 dir = Vector3Scale(seg, 1.0f / len);
+
+        bool wallHit = false, wall = false;
+        WorldHit wh;
+        float tw = World_RaycastFull(old, dir, len, &wh);
+        wallHit = wh.hit && tw <= len;
+        wall = wh.wall;
+        float tPlayer = 0.0f;
+        bool phit = !g_player.dead && RayHitsPlayer(old, dir, len, &tPlayer);
+
+        if (phit && (!wallHit || tPlayer <= tw)) {
+            Vector3 at = Vector3Add(old, Vector3Scale(dir, tPlayer));
+            SplashBile(p, at);
+            p->active = false;
+            continue;
+        }
+        if (wallHit) {
+            Vector3 at = Vector3Add(old, Vector3Scale(dir, tw));
+            SplashBile(p, at);
+            p->active = false;
+            continue;
+        }
+        p->pos = next;
+        p->trailTimer -= dt;
+        if (p->trailTimer <= 0.0f) {
+            p->trailTimer = 0.035f;
+            FX_SpawnDust(p->pos, 1, (Color){ 110, 195, 75, 140 });
+        }
+        (void)wall;
+    }
+}
+
+/* Enemy_DrawProjectiles —— 在当前 3D 相机下画酸液弹：暗绿外壳 + 亮绿内核 + 淡黄高光球。 */
+void Enemy_DrawProjectiles(void)
+{
+    for (int i = 0; i < MAX_ENEMY_PROJECTILES; i++) {
+        const EnemyProjectile *p = &s_projectiles[i];
+        if (!p->active) continue;
+        float r = p->radius;
+        DrawSphereEx(p->pos, r * 1.55f, 10, 10, (Color){ 52, 104, 34, 255 });
+        DrawSphereEx(p->pos, r * 1.10f, 10, 10, (Color){ 150, 225, 80, 255 });
+        DrawSphereEx((Vector3){ p->pos.x - 0.03f, p->pos.y + 0.04f, p->pos.z - 0.03f }, r * 0.55f, 8, 8, (Color){ 225, 250, 165, 255 });
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Attacks (melee / slam / spit) — applied at the attack's hit time           */
+/* ------------------------------------------------------------------------- */
+/*
+ * Enemy_AttackHit —— 在 ATTACK 动作走到 hitTime 时结算一次。根据 EnemyDef.attackType：
+ *   ENEMY_ATTACK_MELEE  面前 ±80°、距离 ≤ attackRange+0.35m 的玩家受伤。
+ *   ENEMY_ATTACK_SLAM   落点 = 面前 slamRadius*0.35m 处；水平距离 ≤ slamRadius+0.25m、
+ *                       与敌人同层（垂直差 < 2.0m）的玩家受伤；脚下扬尘。
+ *   ENEMY_ATTACK_SPIT   生成一枚酸液弹（见 SpawnBile）。
+ * 若配置了 sounds.attack，在此刻播放（带 ±5% 音高抖动）。
+ */
+static void Enemy_AttackHit(Enemy *e, const EnemyDef *def, float dist)
+{
+    if (def->attackSfx >= 0) {
+        Assets_PlaySfxPitch(def->attackSfx, def->attackVol, def->attackPitch * RandF(0.95f, 1.05f));
+    }
+    Vector3 f = EnemyForward(e->facingYaw);
+    Vector3 eye = { e->pos.x, e->pos.y + e->height * 0.82f, e->pos.z };
+    Vector3 pchest = { g_player.pos.x, g_player.pos.y + (g_player.crouch ? 0.95f : 1.30f), g_player.pos.z };
+    bool los = World_HasLOS(eye, pchest);
+
+    if (def->attackType == ENEMY_ATTACK_SPIT) {
+        SpawnBile(e, def, dist);
+        return;
+    }
+    if (def->attackType == ENEMY_ATTACK_SLAM) {
+        float reach = def->slamRadius > 0.3f ? def->slamRadius : 2.8f;
+        Vector3 c = { e->pos.x + f.x * reach * 0.35f, e->pos.y, e->pos.z + f.z * reach * 0.35f };
+        float dx = g_player.pos.x - c.x, dz = g_player.pos.z - c.z;
+        bool hit = !g_player.dead && los && dx * dx + dz * dz <= (reach + 0.25f) * (reach + 0.25f) &&
+                   fabsf(g_player.pos.y - e->pos.y) < 2.0f;
+        if (hit) Player_Damage(e->damage, c);
+        FX_SpawnDust(c, 16, (Color){ 150, 130, 105, 150 });
+        FX_SpawnDust((Vector3){ c.x + f.x * reach * 0.55f, c.y + 0.1f, c.z + f.z * reach * 0.55f }, 8, (Color){ 130, 112, 92, 110 });
+        return;
+    }
+    /* melee */
+    float reach = def->attackRange + 0.35f;
+    float dx = g_player.pos.x - e->pos.x, dz = g_player.pos.z - e->pos.z;
+    float d = sqrtf(dx * dx + dz * dz);
+    if (g_player.dead || !los || d > reach) return;
+    float dot = (d > 0.001f) ? (dx * f.x + dz * f.z) / d : 1.0f;
+    if (dot < 0.15f) return;   /* 玩家已经绕到身后：挥空 */
+    Player_Damage(e->damage, e->pos);
+    FX_SpawnBlood((Vector3){ g_player.pos.x, g_player.pos.y + 1.05f, g_player.pos.z }, (Vector3){ -f.x, 0.4f, -f.z }, 3);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Damage / alert                                                             */
+/* ------------------------------------------------------------------------- */
+/*
+ * Enemy_TakeDamage —— 对敌人造成一次伤害（Player 子弹命中后调用）。
+ *   1) 非法 / 已死忽略；扣血、hurtFlash=0.14（3D 模型 G/B 压暗成红闪）；
+ *   2) IDLE 被打 → CHASE + 警觉音；
+ *   3) hp ≤ 0 → EST_DYING（actionTime=0，Death clip 播完后 DEAD），kills++ / score +=
+ *      def->score / 死亡音效 / 血雾 / 掉落 / boss 文案；
+ *   4) 否则受击硬直：head || dmg ≥ staggerThreshold || rand%100 < staggerChance → EST_PAIN
+ *      （actionTime=0，stateTimer = staggerNormal / staggerHead，打断正在进行的攻击）。
  */
 void Enemy_TakeDamage(Enemy *e, float dmg, bool head, Vector3 dir)
 {
@@ -447,6 +506,8 @@ void Enemy_TakeDamage(Enemy *e, float dmg, bool head, Vector3 dir)
 
     if (e->state == EST_IDLE) {
         e->state = EST_CHASE;
+        e->actionTime = 0.0f;
+        e->moving = false;
         float d = Vector3Distance(e->pos, g_player.pos);
         PlayAlertSound(e, d);
     }
@@ -454,40 +515,45 @@ void Enemy_TakeDamage(Enemy *e, float dmg, bool head, Vector3 dir)
     if (e->hp <= 0.0f) {
         e->hp = 0.0f;
         e->state = EST_DYING;
-        e->animTime = 0.0f;
-        e->muzzleTimer = 0.0f;
-        e->burstLeft = 0;
+        e->actionTime = 0.0f;
+        e->attackHitDone = true;
+        e->moving = false;
+        e->stateTimer = 0.0f;
         g_game.kills++;
         g_game.score += def->score;
+        e->countedKill = true;
         float d = Vector3Distance(e->pos, g_player.pos);
         float vol = ClampF(1.05f - d / 38.0f, 0.18f, 0.85f);
         float pitch = (def->deathPitch > 0.0f) ? def->deathPitch : RandF(0.88f, 1.04f);
         Assets_PlaySfxPitch(SFX_ENEMY_DEATH, vol, pitch);
-        FX_SpawnBlood((Vector3){ e->pos.x, e->pos.y + e->height * 0.55f, e->pos.z }, dir, 10);
+        FX_SpawnBlood((Vector3){ e->pos.x, e->pos.y + e->height * 0.55f, e->pos.z }, dir, 12);
+        FX_SpawnGore((Vector3){ e->pos.x, e->pos.y + e->height * 0.58f, e->pos.z }, dir, 3, head, true);
         Pickup_DropLoot(e->pos, e->type);
         if (def->deathMessageKey[0]) {
-            FX_Message(Loc_Get(def->deathMessageKey), (Color){ (unsigned char)(def->deathMessageColor[0] * 255.0f), (unsigned char)(def->deathMessageColor[1] * 255.0f), (unsigned char)(def->deathMessageColor[2] * 255.0f), 255 }, 3.6f);
+            FX_Message(Loc_Get(def->deathMessageKey),
+                       (Color){ (unsigned char)(ClampF(def->deathMessageColor[0], 0.0f, 1.0f) * 255.0f),
+                                (unsigned char)(ClampF(def->deathMessageColor[1], 0.0f, 1.0f) * 255.0f),
+                                (unsigned char)(ClampF(def->deathMessageColor[2], 0.0f, 1.0f) * 255.0f), 255 }, 3.6f);
         }
         return;
     }
 
-    /* Flinch: heavier weapons and headshots interrupt an attack burst. */
-    bool stagger = head || dmg >= 20.0f || (rand() % 100) < 30;
+    /* Flinch / hit-reaction: headshots always, heavy single hits (≥ threshold), or a chance roll. */
+    bool stagger = head || dmg >= def->staggerThreshold || (rand() % 100) < def->staggerChance;
     if (stagger && e->state != EST_PAIN) {
         e->state = EST_PAIN;
-        e->stateTimer = head ? 0.34f : 0.24f;
-        e->burstLeft = 0;
+        e->actionTime = 0.0f;
+        e->stateTimer = head ? def->staggerHead : def->staggerNormal;
+        e->attackHitDone = true;     /* interrupted attack never lands */
+        e->moving = false;
+        e->fireCooldown = fmaxf(e->fireCooldown, 0.18f);
         float d = Vector3Distance(e->pos, g_player.pos);
         float vol = ClampF(0.85f - d / 30.0f, 0.08f, 0.5f);
         if (def->painSound) Assets_PlaySfxPitch(SFX_ENEMY_PAIN, vol, RandF(0.9f, 1.08f));
-        e->stateTimer = head ? def->staggerHead : def->staggerNormal;
     }
 }
 
-/*
- * Enemy_AlertNoise —— 枪声 / 噪声惊动：半径 radius 内所有 IDLE 敌人立刻转 CHASE
- * （并随机化开火冷却，避免同帧一起开火）。玩家每次开火时调用（Player FireWeapon）。
- */
+/* Enemy_AlertNoise —— 枪声 / 噪声惊动：半径内所有 IDLE 敌人立刻转 CHASE 并随机化冷却。 */
 void Enemy_AlertNoise(Vector3 pos, float radius)
 {
     for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -496,28 +562,19 @@ void Enemy_AlertNoise(Vector3 pos, float radius)
         float dx = e->pos.x - pos.x, dz = e->pos.z - pos.z;
         if (dx * dx + dz * dz > radius * radius) continue;
         e->state = EST_CHASE;
-        e->stateTimer = 0.0f;
+        e->actionTime = 0.0f;
+        e->moving = false;
         e->fireCooldown = 0.3f + RandF(0.0f, 0.4f);
         e->didAlertSound = false;
     }
 }
 
 /* ------------------------------------------------------------------------- */
-/* Per-frame AI update                                                       */
+/* Per-frame AI update                                                        */
 /* ------------------------------------------------------------------------- */
 /*
- * Enemy_UpdateAll —— 每帧驱动全部敌人的 AI 与动画（Game_Update 的 STATE_PLAYING 调用）。
- *
- * 每帧顺序：
- *   1) 以玩家为中心重建 BFS 距离场 field[][]；递减全局警觉音冷却；
- *   2) 对每个 active 敌人：推进 animTime / 闪白 / 枪口火光计时；
- *   3) DEAD 跳过；DYING 播放 0.62s 后转 DEAD；
- *   4) 玩家已死：全体强制回 IDLE、面向出生方向左右张望，不再攻击；
- *   5) 计算与玩家距离 dist、视线 hasLOS（<44m 且 World_HasLOS 通视）、期望朝向 wantYaw；
- *   6) 按状态机分支（IDLE / PAIN / ATTACK / CHASE），细节见文件头说明；
- *   7) CHASE 中移动、同伴软分离、卡住时侧向绕步、朝向平滑转动与行走帧 walkFrame 更新。
- * 参数：dt 帧间隔（秒；顿帧 hitStop 时 game.c 会传 0 或跳过调用）。
- * 调用者：Game_Update（STATE_PLAYING）、QA harness 的 step()。
+ * Enemy_UpdateAll —— 每帧驱动全部敌人 + 酸液弹（Game_Update 的 STATE_PLAYING 调用）。
+ * 详见文件头状态机说明。dt=0（顿帧）时仍然重建距离场但不推进动画时间。
  */
 void Enemy_UpdateAll(float dt)
 {
@@ -532,31 +589,31 @@ void Enemy_UpdateAll(float dt)
 
         e->animTime += dt;
         if (e->hurtFlash > 0.0f) e->hurtFlash -= dt;
-        if (e->muzzleTimer > 0.0f) e->muzzleTimer -= dt;
         if (e->alertSoundTimer > 0.0f) e->alertSoundTimer -= dt;
 
         if (e->state == EST_DEAD) continue;
         if (e->state == EST_DYING) {
-            if (e->animTime >= 0.62f) {
-                e->animTime = 0.62f;
+            e->actionTime += dt;
+            if (e->actionTime >= def->durDeath) {
+                e->actionTime = def->durDeath;
                 e->state = EST_DEAD;
             }
             continue;
         }
 
-        /* The mission is over: let the garrison stand down. */
+        /* The mission is over: the horde loses interest and shuffles back to its post. */
         if (g_player.dead) {
             if (e->state != EST_IDLE) {
                 e->state = EST_IDLE;
-                e->facingYaw = e->homeYaw;
+                e->actionTime = 0.0f;
+                e->attackHitDone = false;
             }
-            e->burstLeft = 0;
-            e->muzzleTimer = 0.0f;
-            e->facingYaw = e->homeYaw + sinf(e->animTime * 0.55f + e->idleYawOffset) * 0.28f;
-            e->walkFrame = 0;
+            e->moving = false;
+            e->facingYaw = e->homeYaw + sinf(e->animTime * 0.55f + e->idleYawOffset) * 0.14f;
             continue;
         }
 
+        if (e->state == EST_ATTACK || e->state == EST_PAIN) e->actionTime += dt;
         if (e->fireCooldown > 0.0f) e->fireCooldown -= dt;
 
         Vector3 eye = { e->pos.x, e->pos.y + e->height * 0.82f, e->pos.z };
@@ -570,61 +627,71 @@ void Enemy_UpdateAll(float dt)
 
         switch (e->state) {
             case EST_IDLE: {
-                e->facingYaw = e->homeYaw + sinf(e->animTime * 0.55f + e->idleYawOffset) * 0.28f;
-                e->walkFrame = 0;
-                bool wake = (e->hasLOS && dist < def->sightRange) || dist < 2.6f;
+                e->moving = false;
+                e->facingYaw = e->homeYaw + sinf(e->animTime * 0.55f + e->idleYawOffset) * 0.14f;
+                bool wake = (e->hasLOS && dist < def->sightRange) || dist < 2.4f;
                 if (wake) {
                     e->state = EST_CHASE;
-                    e->stateTimer = 0.0f;
-                    e->fireCooldown = 0.35f + RandF(0.0f, 0.4f);
+                    e->actionTime = 0.0f;
+                    e->moving = false;
+                    e->fireCooldown = 0.35f + RandF(0.0f, 0.45f);
                     PlayAlertSound(e, dist);
                 }
                 break;
             }
             case EST_PAIN: {
+                e->moving = false;
                 e->stateTimer -= dt;
-                e->walkFrame = 0;
-                if (e->stateTimer <= 0.0f) e->state = EST_CHASE;
+                if (e->stateTimer <= 0.0f) {
+                    e->state = EST_CHASE;
+                    e->actionTime = 0.0f;
+                    e->stateTimer = 0.0f;
+                }
                 break;
             }
             case EST_ATTACK: {
-                e->walkFrame = 0;
-                e->facingYaw = TurnToward(e->facingYaw, wantYaw, 10.0f * dt);
-                if (!e->hasLOS && dist > 2.2f) {
-                    e->state = EST_CHASE;
-                    e->burstLeft = 0;
-                    e->fireCooldown = 0.3f + RandF(0.0f, 0.25f);
-                    break;
-                }
-                e->aimTimer -= dt;
-                if (e->aimTimer <= 0.0f) {
-                    if (e->burstLeft > 0) {
-                        EnemyFireShot(e, def, eye, pchest, dist);
-                        e->burstLeft--;
-                        e->aimTimer = e->shotInterval;
-                    } else {
-                        e->state = EST_CHASE;
-                        e->fireCooldown = def->cooldown + RandF(0.0f, 0.45f);
+                e->moving = false;
+                /* Keep bearing on the player through the wind-up; after the hit the swing commits. */
+                float turn = (e->actionTime < def->hitTime * 0.85f) ? 7.0f : 1.2f;
+                e->facingYaw = TurnToward(e->facingYaw, wantYaw, turn * dt);
+
+                if (!e->attackHitDone) {
+                    /* Optional lunge (runner): close the last metres along the facing direction. */
+                    if (def->lungeSpeed > 0.0f && e->actionTime < def->hitTime && dist > 1.05f) {
+                        Vector3 f = EnemyForward(e->facingYaw);
+                        float step = fminf(def->lungeSpeed * dt, dist - 0.9f);
+                        if (step > 0.0001f) World_MoveActor(&e->pos, f.x * step, f.z * step, e->radius);
                     }
+                    if (e->actionTime >= def->hitTime) {
+                        Enemy_AttackHit(e, def, dist);
+                        e->attackHitDone = true;
+                    }
+                }
+                float attackDur = def->durAttack / (def->attackAnimSpeed > 0.01f ? def->attackAnimSpeed : 1.0f);
+                if (e->actionTime >= attackDur) {
+                    e->state = EST_CHASE;
+                    e->actionTime = 0.0f;
+                    e->attackHitDone = false;
+                    e->fireCooldown = def->cooldown + RandF(0.0f, 0.35f);
                 }
                 break;
             }
             case EST_CHASE:
             default: {
-                bool waitAndFire = false;
                 Vector3 dir = { 0.0f, 0.0f, 0.0f };
+                bool inRange = e->hasLOS && dist <= e->attackRange * 0.92f;
 
-                if (e->hasLOS && dist <= e->attackRange * 0.92f) {
-                    waitAndFire = true;
+                if (inRange) {
                     if (e->fireCooldown <= 0.0f) {
                         e->state = EST_ATTACK;
-                        e->aimTimer = def->aimTime;
-                        e->burstLeft = e->burstCount;
+                        e->actionTime = 0.0f;
+                        e->attackHitDone = false;
+                        e->moving = false;
                         e->stateTimer = 0.0f;
-                        e->walkFrame = 0;
+                        e->facingYaw = TurnToward(e->facingYaw, wantYaw, 0.6f);
                         break;
                     }
-                } else if (e->hasLOS && dist > e->attackRange * 0.92f && dist > 0.01f) {
+                } else if (e->hasLOS && dist > 0.01f) {
                     dir.x = dx / dist; dir.z = dz / dist;
                 } else {
                     /* Path-following: walk to the neighbour with the lowest field value. */
@@ -653,7 +720,7 @@ void Enemy_UpdateAll(float dt)
                     }
                 }
 
-                /* Soft separation so squad mates do not stack into one blob. */
+                /* Soft separation so the horde does not stack into one blob. */
                 float sepx = 0.0f, sepz = 0.0f;
                 for (int j = 0; j < MAX_ENEMIES; j++) {
                     if (j == i) continue;
@@ -672,9 +739,7 @@ void Enemy_UpdateAll(float dt)
                 float mvx = dir.x * e->speed * dt + sepx * 2.2f * dt;
                 float mvz = dir.z * e->speed * dt + sepz * 2.2f * dt;
                 Vector3 old = e->pos;
-                if (fabsf(mvx) > 1e-6f || fabsf(mvz) > 1e-6f) {
-                    World_MoveActor(&e->pos, mvx, mvz, e->radius);
-                }
+                if (fabsf(mvx) > 1e-6f || fabsf(mvz) > 1e-6f) World_MoveActor(&e->pos, mvx, mvz, e->radius);
                 float mdx = e->pos.x - old.x, mdz = e->pos.z - old.z;
                 float moved = sqrtf(mdx * mdx + mdz * mdz);
                 bool trying = (dir.x != 0.0f || dir.z != 0.0f);
@@ -685,12 +750,8 @@ void Enemy_UpdateAll(float dt)
                     mdx = e->pos.x - old.x; mdz = e->pos.z - old.z;
                     moved = sqrtf(mdx * mdx + mdz * mdz);
                 }
-
-                if (moved > 0.0004f) {
-                    e->walkFrame = 1 + ((int)(e->animTime * 8.5f) % 4);
-                } else {
-                    e->walkFrame = 0;
-                }
+                /* moving drives the 3D chase clip (Move) vs idle clip while waiting on cooldown. */
+                e->moving = moved > 0.0004f;
 
                 if (dir.x != 0.0f || dir.z != 0.0f) {
                     float face = (e->hasLOS && dist < e->attackRange * 1.5f) ? wantYaw : atan2f(dir.x, -dir.z);
@@ -698,9 +759,11 @@ void Enemy_UpdateAll(float dt)
                 } else {
                     e->facingYaw = TurnToward(e->facingYaw, wantYaw, 7.0f * dt);
                 }
-                (void)waitAndFire;
                 break;
             }
         }
     }
+
+    /* Bile globs keep flying even if every enemy is dead / dying. */
+    UpdateEnemyProjectiles(dt);
 }

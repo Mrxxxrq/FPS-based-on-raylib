@@ -6,14 +6,14 @@
  *  一帧的完整渲染顺序（Render_Frame）：
  *
  *    1. 选相机：标题 / 帮助 → TitleCamera() 大厅环绕机位；阵亡 → 贴地倒毙机位；
- *       其余 → Player_GetCamera()。并把相机 yaw 写入 g_spriteViewYaw（敌人选朝向列用）。
+ *       其余 → Player_GetCamera()。并把相机 yaw 写入 g_spriteViewYaw（仍供拾取物等 2D 精灵用）。
  *    2. 上传全局着色器 uniform：雾颜色 / 距离 / 浓度（world / prop / sprite 三套）、
  *       sprite 默认 tint / uvRect / alphaCut。
  *    3. 3D 场景画到 640×400 的 g_target（低分辨率 RenderTexture）：
  *         ClearBackground(夜空色) → BeginMode3D
  *         DrawSky（天空筒）→ World_DrawBatches（墙 / 地 / 顶）→ World_DrawProps（道具）
- *         → DrawLevelSprites（旗帜 / 传送门 / 火把与火焰）→ DrawEnemies（远到近排序）
- *         → Pickup_DrawAll → FX_DrawImpacts（弹孔，参与深度）
+ *         → DrawLevelSprites（旗帜 / 传送门 / 火把与火焰）→ Enemy3D_DrawAll（3D 蒙皮僵尸）
+ *         → Enemy_DrawProjectiles（酸液弹）→ Pickup_DrawAll → FX_DrawImpacts（弹孔，参与深度）
  *         → FX_DrawTracers（加色，独立批）→ 退出 3D
  *         → FX_DrawParticles（在 640×400 目标内用 2D 投影绘制粒子 / 血花）
  *    4. post.fs 放大到 1280×800：暗角 / 扫描线 / 受伤红闪 / 低血脉冲 / 枪口闪。
@@ -39,8 +39,9 @@
  *
  *  追加顺序细节：
  *    DrawBillboardCut 的矩阵 = Scale(w,h,1) · RotateY(面向相机) · Translate(pos)，即
- *    四边形的底边中心落在 pos 上（火把 / 敌人 / 拾取物都以此贴地或贴锚点）。
- *    DrawEnemies 用插入排序按水平距离从远到近绘制，避免近处敌人被远处盖住。
+ *    四边形的底边中心落在 pos 上（火把 / 拾取物 / 粒子等都以此贴地或贴锚点）。
+ *    v2.4 起敌人不再是 billboard：Enemy3D_DrawAll 用 DrawModelEx 绘制 3D 蒙皮模型，
+ *    由深度缓冲处理遮挡与前后关系；酸液弹是 3D 小球（Enemy_DrawProjectiles）。
  * =============================================================================
  */
 #include "game.h"
@@ -274,74 +275,14 @@ static void DrawLevelSprites(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Enemies + player weapons (billboard sprites)                              */
+/* Enemies (3D skinned zombies, v2.4)                                        */
 /* ------------------------------------------------------------------------- */
 /*
- * DrawEnemies —— 按水平距离"远 → 近"插入排序后绘制所有敌人精灵：
- *   - Enemy_GetFrame 取得图集行列（8 列 × 7 行），UV 子矩形 = (col/8, row/7, 1/8, 1/7)；
- *   - 尺寸 2.40m × scale；受击闪白（hurtFlash 期间 G/B 通道降低）；审判官略偏冷色；
- *   - 开火计时 muzzleTimer > 0 且在开火朝向的枪口位置叠一枚加色火光（审判官橙色）。
- * 调用者：Render_Frame（3D 阶段，DrawLevelSprites 之后）。
+ * v2.4：旧的 DrawEnemies billboard 精灵循环（8 方向 × 7 行图集）已整体移除。
+ * 敌人现在是真正的 3D 蒙皮模型：姿态与绘制由 enemy3d.c → Enemy3D_DrawAll() 负责，
+ * 酸液弹由 enemy.c → Enemy_DrawProjectiles() 负责；两者都在 Render_Frame 的 3D 阶段、
+ * DrawLevelSprites 之后调用（与旧 DrawEnemies 同一绘制位置，参与深度测试）。
  */
-static void DrawEnemies(void)
-{
-    int order[MAX_ENEMIES];
-    float dist2[MAX_ENEMIES];
-    int n = 0;
-    for (int i = 0; i < MAX_ENEMIES; i++) {
-        Enemy *e = &g_enemies[i];
-        if (!e->active) continue;
-        float dx = e->pos.x - s_cam.position.x, dz = e->pos.z - s_cam.position.z;
-        order[n] = i;
-        dist2[n] = dx * dx + dz * dz;
-        n++;
-    }
-    /* insertion sort: far to near */
-    for (int a = 1; a < n; a++) {
-        int oi = order[a];
-        float od = dist2[a];
-        int b = a - 1;
-        while (b >= 0 && dist2[b] < od) {
-            order[b + 1] = order[b];
-            dist2[b + 1] = dist2[b];
-            b--;
-        }
-        order[b + 1] = oi;
-        dist2[b + 1] = od;
-    }
-
-    for (int k = 0; k < n; k++) {
-        Enemy *e = &g_enemies[order[k]];
-        int row = 0, col = 0;
-        Enemy_GetFrame(e, &row, &col);
-        Vector4 uv = { col / 8.0f, row / 7.0f, 1.0f / 8.0f, 1.0f / 7.0f };
-        float sc = e->scale;
-        float size = 2.40f * sc;
-        const EnemyDef *ed = &g_enemyDefs[e->type];
-        Color tint;
-        {
-            float dim = 1.0f;
-            if (e->hurtFlash > 0.0f) dim = 1.0f - 0.47f * Clamp(e->hurtFlash / 0.14f, 0.0f, 1.0f);
-            tint = (Color){ (unsigned char)(ed->tint[0] * 255.0f), (unsigned char)(ed->tint[1] * 255.0f * dim), (unsigned char)(ed->tint[2] * 255.0f * dim), 255 };
-        }
-        Vector3 base = { e->pos.x, e->pos.y, e->pos.z };
-        DrawBillboardCut(Enemy_GetTexture(e->type), uv, base, size, size, tint, 0.5f);
-
-        if (e->muzzleTimer > 0.0f && e->state != EST_DEAD && e->state != EST_DYING) {
-            float f = 0.62f * sc;
-            Vector3 fw = { sinf(e->facingYaw), 0.0f, -cosf(e->facingYaw) };
-            Vector3 mp = {
-                e->pos.x + fw.x * 0.46f * sc,
-                e->pos.y + e->height * 0.64f - f * 0.5f,
-                e->pos.z + fw.z * 0.46f * sc
-            };
-            Color fc = { (unsigned char)(ed->muzzleColor[0] * 255.0f), (unsigned char)(ed->muzzleColor[1] * 255.0f), (unsigned char)(ed->muzzleColor[2] * 255.0f), 255 };
-            BeginBlendMode(BLEND_ADDITIVE);
-            DrawBillboardCut(g_texMuzzle, (Vector4){ 0, 0, 1, 1 }, mp, f, f, fc, 0.18f);
-            EndBlendMode();
-        }
-    }
-}
 
 /* ------------------------------------------------------------------------- */
 /* HUD helpers                                                               */
@@ -656,7 +597,8 @@ void Render_Frame(void)
     World_DrawGroundShadows();
     World_DrawProps();
     DrawLevelSprites();
-    DrawEnemies();
+    Enemy3D_DrawAll();
+    Enemy_DrawProjectiles();
     Pickup_DrawAll(s_cam, s_cam.position, g_game.time);
     /* Textured bullet-hole decals are depth-tested against the world. */
     FX_DrawImpacts();
